@@ -1,0 +1,117 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace TemperatureAlert.Tests;
+
+public sealed class TemperatureAlertFormatterTests
+{
+    private static readonly DateTimeOffset FixedTimestamp = new(2026, 12, 18, 13, 16, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void Format_ProducesTheExactSchemaLine()
+    {
+        var reading = new TemperatureReading(52125, "/sys/class/hwmon/hwmon0/temp1_input");
+
+        var json = TemperatureAlertFormatter.Format(FixedTimestamp, reading);
+
+        json.Should().Be(
+            "{\"timestamp\":\"2026-12-18T13:16:00.000Z\",\"type\":\"temperature_alert\",\"temperatureC\":52.125,\"sensor\":\"/sys/class/hwmon/hwmon0/temp1_input\"}");
+    }
+
+    [Theory]
+    [InlineData(42000, 42d)]
+    [InlineData(1, 0.001d)]
+    [InlineData(0, 0d)]
+    [InlineData(-5000, -5d)]
+    public void Format_WritesMillidegreesAsCelsiusNumber(int millidegrees, double expected)
+    {
+        using var document = FormatAndParse(millidegrees, "/sys/sensor");
+
+        document.RootElement.GetProperty("temperatureC").GetDouble().Should().Be(expected);
+    }
+
+    [Fact]
+    public void Format_ConvertsTimestampToUtcWithExactlyMillisecondPrecision()
+    {
+        var timestamp = new DateTimeOffset(2026, 12, 18, 15, 16, 0, 123, TimeSpan.FromHours(2))
+            .AddTicks(4567);
+
+        using var document = FormatAndParse(1000, "/sys/sensor", timestamp);
+
+        document.RootElement.GetProperty("timestamp").GetString()
+            .Should().Be("2026-12-18T13:16:00.123Z");
+    }
+
+    [Fact]
+    public void Format_IsSingleLineWithoutBomAndUsesInvariantCulture()
+    {
+        var originalCulture = CultureInfo.CurrentCulture;
+        var originalUiCulture = CultureInfo.CurrentUICulture;
+
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("de-DE");
+
+            var json = TemperatureAlertFormatter.Format(
+                FixedTimestamp,
+                new TemperatureReading(52125, "/sys/sensor"));
+
+            json.Should().StartWith("{");
+            json.Should().NotContain("\r").And.NotContain("\n");
+            json.Should().Contain("\"temperatureC\":52.125");
+            json.Should().NotContain("52,125");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+            CultureInfo.CurrentUICulture = originalUiCulture;
+        }
+    }
+
+    [Fact]
+    public void Format_UsesTheRequiredFieldOrderAndType()
+    {
+        using var document = FormatAndParse(1000, "/sys/sensor");
+
+        document.RootElement.EnumerateObject().Select(property => property.Name)
+            .Should().Equal("timestamp", "type", "temperatureC", "sensor");
+        document.RootElement.GetProperty("type").GetString().Should().Be("temperature_alert");
+    }
+
+    [Fact]
+    public void Format_EscapesSensorPathsWithoutChangingTheirValue()
+    {
+        const string sensorPath = "/sys/class/hwmon/hwmon\"0/temp\\1_input";
+
+        using var document = FormatAndParse(1000, sensorPath);
+        var json = document.RootElement.GetRawText();
+
+        document.RootElement.GetProperty("sensor").GetString().Should().Be(sensorPath);
+        json.Should().NotContain("\n").And.NotContain("\r");
+    }
+
+    [Fact]
+    public void Format_DoesNotShareStateBetweenInvocations()
+    {
+        var first = TemperatureAlertFormatter.Format(FixedTimestamp, new TemperatureReading(1000, "/sys/first"));
+        var second = TemperatureAlertFormatter.Format(
+            FixedTimestamp.AddSeconds(1),
+            new TemperatureReading(2000, "/sys/second"));
+
+        first.Should().Contain("/sys/first").And.Contain("1");
+        second.Should().Contain("/sys/second").And.Contain("2026-12-18T13:16:01.000Z");
+        second.Should().NotContain("/sys/first");
+    }
+
+    private static JsonDocument FormatAndParse(
+        int millidegrees,
+        string sensorPath,
+        DateTimeOffset? timestamp = null)
+    {
+        var json = TemperatureAlertFormatter.Format(
+            timestamp ?? FixedTimestamp,
+            new TemperatureReading(millidegrees, sensorPath));
+        return JsonDocument.Parse(json);
+    }
+}

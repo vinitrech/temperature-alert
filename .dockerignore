@@ -1,0 +1,10 @@
+**/bin
+**/obj
+**/TestResults
+.agents
+.git
+.vs
+.vscode
+Dockerfile
+TemperatureAlert.Tests
+docs

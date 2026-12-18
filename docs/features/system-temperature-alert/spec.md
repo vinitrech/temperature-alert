@@ -1,0 +1,100 @@
+---
+name: System Temperature Alert
+status: Done
+projects: [TemperatureAlert]
+date: 2026-12-18
+updated: 2026-12-18
+---
+
+# System Temperature Alert
+
+## Problem / goal
+
+Provide a small .NET background service for personal use that runs in Docker on a Linux host and emits a structured alert every minute containing the current system temperature. Temperature data comes exclusively from local Linux sysfs system APIs. There is no network access, external service, shell command execution, or third-party monitoring integration.
+
+## Client rules
+
+1. **Alert cadence (confirmed 2026-12-18).** Emit one temperature alert every minute (default 60 seconds) regardless of the temperature value. There is no threshold logic.
+2. **Temperature selection (confirmed 2026-12-18).** Read every available thermal and hwmon sensor and report the highest temperature.
+3. **Missing sensors at startup (confirmed 2026-12-18).** If no readable, valid temperature sensor is found at startup, exit non-zero with a clear error on stderr before emitting any alert.
+4. **Alert output (confirmed 2026-12-18).** Alerts are emitted as one compact structured JSON object per line to stdout.
+5. **Sensor sources.** Linux sysfs only, under a configurable sysfs root (default `/sys`):
+   - `<root>/class/thermal/thermal_zone*/temp`
+   - `<root>/class/hwmon/hwmon*/temp*_input`
+6. **Value parsing.** Sensor files contain a signed integer in millidegrees Celsius. Parse with invariant culture after trimming whitespace. The emitted value in degrees Celsius equals `millidegrees / 1000`.
+7. **Invalid sensors.** Unreadable files, broken symlinks, non-integer or blank content, and integer overflow are ignored. They do not prevent other valid sensors from being used.
+8. **Tie-breaking.** When multiple sensors report the same highest temperature, report the sensor with the lexicographically smallest absolute path using ordinal comparison.
+9. **Alert JSON schema (current version).** Compact single line, no embedded newlines, fields in this order:
+
+   ```json
+   {"timestamp":"2026-12-18T13:16:00.000Z","type":"temperature_alert","temperatureC":52.125,"sensor":"/sys/class/hwmon/hwmon0/temp1_input"}
+   ```
+
+   - `timestamp`: UTC ISO-8601 with exactly millisecond precision, `yyyy-MM-dd'T'HH:mm:ss.fff'Z'`, invariant culture.
+   - `type`: always `"temperature_alert"`.
+   - `temperatureC`: JSON number equal to the winning sensor's millidegrees divided by 1000; representation must not depend on host culture.
+   - `sensor`: absolute path of the winning sensor file.
+10. **Stream usage.** Alert JSON goes to stdout and is flushed immediately after each line. Diagnostic and error messages go to stderr. Alerts are never duplicated in diagnostics. If writing an alert fails, log an error to stderr and continue to the next interval.
+11. **Startup timing (confirmed 2026-12-18).** The first alert is emitted immediately after successful startup validation; subsequent alerts follow the configured interval. Intervals are measured with a monotonic timer.
+12. **No overlap / no bursts.** Temperature reads and alert writes are sequential. If work takes longer than an interval, ticks never run concurrently and missed ticks are coalesced rather than emitted as a catch-up burst.
+13. **Shutdown.** SIGTERM and Ctrl+C stop the service promptly and exit with code 0. No alert is started after cancellation is requested.
+14. **Configuration (confirmed 2026-12-18).**
+    - `TEMPERATURE_ALERT_INTERVAL_SECONDS`: integer number of seconds from `1` through `4,294,967` (the system timer limit), default `60`.
+    - `TEMPERATURE_SYSFS_ROOT`: absolute filesystem directory, default `/sys`.
+    Invalid configuration fails fast at startup with a clear stderr error and non-zero exit code before any alert.
+15. **Runtime isolation.** The service reads only local files under the configured sysfs root. No network calls, telemetry, shells, or external tools. The container must run as a non-root user and support a read-only root filesystem with no writable volumes.
+16. **Runtime sensor loss (confirmed 2026-12-18).** If all sensors become unreadable after a successful startup, log an error to stderr, emit no alert for that tick, and keep retrying on each subsequent interval; resume alerts when a valid sensor returns.
+
+## Behavior / acceptance scenarios
+
+- **S1 Initial alert.** Given at least one valid sensor and valid config, when the service starts, then it emits one valid alert JSON line immediately and exits with code 0 only when stopped.
+- **S2 Interval alerts.** Given interval 5 seconds and a valid sensor, when the service runs for 16 seconds, then alerts are emitted at startup and after each subsequent interval without overlapping reads.
+- **S3 Highest sensor wins.** Given thermal zone readings and hwmon readings with different values, when a tick occurs, then the alert reports the maximum across both sources and the path of that sensor.
+- **S4 Invalid sensors ignored.** Given one malformed/unreadable sensor and one valid sensor, when a tick occurs, then the alert reports the valid sensor's temperature.
+- **S5 Tie-break.** Given two sensors with equal maximum millidegrees, when a tick occurs, then the alert reports the lexicographically smaller ordinal path.
+- **S6 No sensors at startup.** Given a sysfs root with no valid sensors (or a missing root), when the service starts, then nothing is written to stdout, a clear error is written to stderr, and the exit code is non-zero.
+- **S7 Invalid config at startup.** Given a non-integer, zero, or negative interval, or a relative/empty sysfs root, when the service starts, then nothing is written to stdout, a clear error is written to stderr, and the exit code is non-zero.
+- **S8 Runtime sensor loss.** Given the service started successfully and all sensors later become unreadable, when a tick occurs, then no alert is emitted for that tick, an error is logged to stderr, and the service retries on the next tick and resumes alerts if sensors return.
+- **S9 Culture independence.** Given a host culture using a comma decimal separator, when an alert is emitted, then the JSON still uses a period decimal separator and valid ISO-8601 UTC timestamp.
+- **S10 Graceful shutdown.** Given the service is waiting for the next tick, when SIGTERM/Ctrl+C is received, then it exits promptly with code 0 and emits no further alerts.
+- **S11 Docker run.** Given the built image and a Linux host with `/sys/class/thermal` and/or `/sys/class/hwmon`, when the container runs with those paths mounted read-only and no root user or writable root filesystem, then it emits the initial alert and one per interval, and stops cleanly on `docker stop`.
+- **S12 Docker fail-fast.** Given the image and `TEMPERATURE_SYSFS_ROOT=/nonexistent`, when the container runs, then it exits non-zero with a clear stderr error and empty stdout.
+
+## Out of scope
+
+- Threshold-based alerts, severity levels, or alert suppression.
+- Windows/macOS hosts, Docker Desktop on macOS/Windows (no host temperature sensors), or remote sensors.
+- GPU/NVMe-specific vendor APIs; only generic sysfs thermal/hwmon files.
+- Notification transports, webhooks, HTTP endpoints, metrics, persistence, or log shipping.
+- Shelling out to tools such as `sensors` or reading `/proc` alternatives.
+- Multi-service orchestration, Kubernetes manifests, or CI pipelines.
+
+## Open questions
+
+- **OQ-1 (Resolved 2026-12-18).** Emit the first alert immediately at startup, then one per interval.
+- **OQ-2 (Resolved 2026-12-18).** If sensors become unreadable after startup, log an error and keep retrying each interval.
+- **OQ-3 (Resolved 2026-12-18).** Add `TEMPERATURE_ALERT_INTERVAL_SECONDS` (default 60) and `TEMPERATURE_SYSFS_ROOT` (default `/sys`).
+- **OQ-4 (Resolved 2026-12-18).** Target framework is `net11.0`.
+- **OQ-5 (Resolved 2026-12-18).** Use `Microsoft.Extensions.TimeProvider.Testing` as a test-only dependency for deterministic time in worker tests.
+
+## Delivery notes
+
+- Target framework: `net11.0`; implemented and verified with the .NET 11.0.100 SDK.
+- Console service with a `PeriodicTimer` / `TimeProvider` loop, packaged in a multi-stage Dockerfile whose final image runs as the non-root `app` user.
+- Build and run with the host sysfs tree mounted read-only:
+
+  ```sh
+  docker build -t temperature-alert .
+  docker run --rm \
+    --read-only --cap-drop=ALL --security-opt=no-new-privileges --network none \
+    --mount type=bind,source=/sys,target=/sys,readonly \
+    temperature-alert
+  ```
+
+- Verification (2026-12-18): release build succeeded with warnings treated as errors; 62 tests passed with no skips; process checks verified SIGTERM, SIGINT, stream separation, culture-independent JSON, and startup failures. Docker checklist D1–D6 passed using a read-only synthetic sysfs bind mount with no network, capabilities, writable root filesystem, or writable volumes.
+
+## Links
+
+- [Test plan](test-plan.md)
+- Feature index: [docs/FEATURES.md](../../FEATURES.md)
+- Decisions / lessons: none recorded yet.

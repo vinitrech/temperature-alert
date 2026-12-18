@@ -4,12 +4,14 @@ public sealed class TemperatureAlertWorker(
     AlertOptions options,
     ITemperatureReader reader,
     IAlertWriter alertWriter,
+    IAlertStore alertStore,
     IDiagnosticWriter diagnosticWriter,
     TimeProvider timeProvider)
 {
     private readonly AlertOptions _options = options ?? throw new ArgumentNullException(nameof(options));
     private readonly ITemperatureReader _reader = reader ?? throw new ArgumentNullException(nameof(reader));
     private readonly IAlertWriter _alertWriter = alertWriter ?? throw new ArgumentNullException(nameof(alertWriter));
+    private readonly IAlertStore _alertStore = alertStore ?? throw new ArgumentNullException(nameof(alertStore));
     private readonly IDiagnosticWriter _diagnosticWriter = diagnosticWriter ?? throw new ArgumentNullException(nameof(diagnosticWriter));
     private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
@@ -22,8 +24,8 @@ public sealed class TemperatureAlertWorker(
             return;
         }
 
-        var reading = _reader.Read();
-        if (reading is null)
+        var snapshot = _reader.Read();
+        if (snapshot is null)
         {
             if (!cancellationToken.IsCancellationRequested)
             {
@@ -37,13 +39,13 @@ public sealed class TemperatureAlertWorker(
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                if (reading is null)
+                if (snapshot is null)
                 {
                     _diagnosticWriter.WriteError(NoSensorsMessage);
                 }
                 else
                 {
-                    EmitAlert(reading, cancellationToken);
+                    EmitAlert(snapshot, cancellationToken);
                 }
 
                 if (!await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
@@ -56,7 +58,7 @@ public sealed class TemperatureAlertWorker(
                     return;
                 }
 
-                reading = _reader.Read();
+                snapshot = _reader.Read();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -65,19 +67,26 @@ public sealed class TemperatureAlertWorker(
         }
     }
 
-    private void EmitAlert(TemperatureReading reading, CancellationToken cancellationToken)
+    private void EmitAlert(TemperatureSnapshot snapshot, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
         {
             return;
         }
 
-        var json = TemperatureAlertFormatter.Format(_timeProvider.GetUtcNow(), reading);
+        var timestamp = _timeProvider.GetUtcNow();
+        var json = TemperatureAlertFormatter.Format(timestamp, snapshot);
         if (cancellationToken.IsCancellationRequested)
         {
             return;
         }
 
+        WriteAlert(json);
+        SaveAlert(timestamp, snapshot);
+    }
+
+    private void WriteAlert(string json)
+    {
         try
         {
             _alertWriter.WriteAlert(json);
@@ -85,6 +94,18 @@ public sealed class TemperatureAlertWorker(
         catch (Exception exception)
         {
             _diagnosticWriter.WriteError($"Failed to write temperature alert: {exception.Message}");
+        }
+    }
+
+    private void SaveAlert(DateTimeOffset timestamp, TemperatureSnapshot snapshot)
+    {
+        try
+        {
+            _alertStore.Save(timestamp, snapshot);
+        }
+        catch (Exception exception)
+        {
+            _diagnosticWriter.WriteError($"Failed to store temperature alert: {exception.Message}");
         }
     }
 

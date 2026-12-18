@@ -12,17 +12,17 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
         _sysfsRoot = Path.GetFullPath(sysfsRoot);
     }
 
-    public TemperatureReading? Read()
+    public TemperatureSnapshot? Read()
     {
-        TemperatureReading? highestReading = null;
+        var readings = new List<TemperatureReading>();
 
-        ScanThermalSensors(ref highestReading);
-        ScanHwmonSensors(ref highestReading);
+        ScanThermalSensors(readings);
+        ScanHwmonSensors(readings);
 
-        return highestReading;
+        return readings.Count == 0 ? null : new TemperatureSnapshot(readings);
     }
 
-    private void ScanThermalSensors(ref TemperatureReading? highestReading)
+    private void ScanThermalSensors(List<TemperatureReading> readings)
     {
         var thermalPath = Path.Combine(_sysfsRoot, "class", "thermal");
         if (!TryResolveWithinRoot(thermalPath, out _))
@@ -37,7 +37,7 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
             {
                 if (TryResolveWithinRoot(zonePath, out _))
                 {
-                    ConsiderSensor(Path.Combine(zonePath, "temp"), ref highestReading);
+                    ConsiderSensor(Path.Combine(zonePath, "temp"), readings);
                 }
             }
         }
@@ -47,7 +47,7 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
         }
     }
 
-    private void ScanHwmonSensors(ref TemperatureReading? highestReading)
+    private void ScanHwmonSensors(List<TemperatureReading> readings)
     {
         var hwmonPath = Path.Combine(_sysfsRoot, "class", "hwmon");
         if (!TryResolveWithinRoot(hwmonPath, out _))
@@ -70,7 +70,7 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
                     foreach (var sensorPath in Directory.EnumerateFiles(
                                  devicePath, "temp*_input", SearchOption.TopDirectoryOnly))
                     {
-                        ConsiderSensor(sensorPath, ref highestReading);
+                        ConsiderSensor(sensorPath, readings);
                     }
                 }
                 catch (Exception exception) when (IsFileSystemError(exception))
@@ -85,7 +85,7 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
         }
     }
 
-    private void ConsiderSensor(string sensorPath, ref TemperatureReading? highestReading)
+    private void ConsiderSensor(string sensorPath, List<TemperatureReading> readings)
     {
         if (!TryResolveWithinRoot(sensorPath, out _))
         {
@@ -107,14 +107,7 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
             return;
         }
 
-        var reading = new TemperatureReading(millidegrees, Path.GetFullPath(sensorPath));
-        if (highestReading is null
-            || reading.MillidegreesCelsius > highestReading.MillidegreesCelsius
-            || (reading.MillidegreesCelsius == highestReading.MillidegreesCelsius
-                && string.CompareOrdinal(reading.SensorPath, highestReading.SensorPath) < 0))
-        {
-            highestReading = reading;
-        }
+        readings.Add(new TemperatureReading(millidegrees, Path.GetFullPath(sensorPath)));
     }
 
     private bool TryResolveWithinRoot(string path, out string resolvedPath)

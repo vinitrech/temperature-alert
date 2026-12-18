@@ -14,7 +14,10 @@ RUN dotnet publish TemperatureAlert/TemperatureAlert.csproj \
 FROM mcr.microsoft.com/dotnet/runtime:11.0 AS runtime
 WORKDIR /app
 COPY --from=build --chown=app:app /app/publish ./
+RUN mkdir -p /app/data && chown app:app /app/data
+VOLUME ["/app/data"]
 USER app
 ENV TEMPERATURE_ALERT_INTERVAL_SECONDS=60 \
-    TEMPERATURE_SYSFS_ROOT=/sys
+    TEMPERATURE_SYSFS_ROOT=/sys \
+    TEMPERATURE_ALERT_DB_PATH=/app/data/temperature-alerts.db
 ENTRYPOINT ["dotnet", "TemperatureAlert.dll"]

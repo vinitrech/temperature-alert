@@ -2,5 +2,5 @@ namespace TemperatureAlert;
 
 public interface ITemperatureReader
 {
-    TemperatureReading? Read();
+    TemperatureSnapshot? Read();
 }

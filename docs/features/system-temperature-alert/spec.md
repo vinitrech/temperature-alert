@@ -10,12 +10,12 @@ updated: 2026-12-18
 
 ## Problem / goal
 
-Provide a small .NET background service for personal use that runs in Docker on a Linux host and emits a structured alert every minute containing the current system temperature. Temperature data comes exclusively from local Linux sysfs system APIs. There is no network access, external service, shell command execution, or third-party monitoring integration.
+Provide a small .NET background service for personal use that runs in Docker on a Linux host and emits a structured alert every minute containing the current system temperature. Each alert reports the highest temperature plus the temperatures of all readable sensors, and is also persisted to a local SQLite database. Temperature data comes exclusively from local Linux sysfs system APIs. There is no network access, external service, shell command execution, or third-party monitoring integration.
 
 ## Client rules
 
 1. **Alert cadence (confirmed 2026-12-18).** Emit one temperature alert every minute (default 60 seconds) regardless of the temperature value. There is no threshold logic.
-2. **Temperature selection (confirmed 2026-12-18).** Read every available thermal and hwmon sensor and report the highest temperature.
+2. **Temperature selection (updated 2026-12-18).** Read every available thermal and hwmon sensor. Report the highest temperature in the existing `temperatureC`/`sensor` fields and include every readable sensor in the `sensors` list, sorted by `sensor` path using ordinal comparison.
 3. **Missing sensors at startup (confirmed 2026-12-18).** If no readable, valid temperature sensor is found at startup, exit non-zero with a clear error on stderr before emitting any alert.
 4. **Alert output (confirmed 2026-12-18).** Alerts are emitted as one compact structured JSON object per line to stdout.
 5. **Sensor sources.** Linux sysfs only, under a configurable sysfs root (default `/sys`):
@@ -24,26 +24,32 @@ Provide a small .NET background service for personal use that runs in Docker on 
 6. **Value parsing.** Sensor files contain a signed integer in millidegrees Celsius. Parse with invariant culture after trimming whitespace. The emitted value in degrees Celsius equals `millidegrees / 1000`.
 7. **Invalid sensors.** Unreadable files, broken symlinks, non-integer or blank content, and integer overflow are ignored. They do not prevent other valid sensors from being used.
 8. **Tie-breaking.** When multiple sensors report the same highest temperature, report the sensor with the lexicographically smallest absolute path using ordinal comparison.
-9. **Alert JSON schema (current version).** Compact single line, no embedded newlines, fields in this order:
+9. **Alert JSON schema (updated 2026-12-18).** Compact single line, no embedded newlines, fields in this order:
 
    ```json
-   {"timestamp":"2026-12-18T13:16:00.000Z","type":"temperature_alert","temperatureC":52.125,"sensor":"/sys/class/hwmon/hwmon0/temp1_input"}
+   {"timestamp":"2026-12-18T13:16:00.000Z","type":"temperature_alert","temperatureC":52.125,"sensor":"/sys/class/hwmon/hwmon0/temp1_input","sensors":[{"sensor":"/sys/class/hwmon/hwmon0/temp1_input","temperatureC":52.125},{"sensor":"/sys/class/hwmon/hwmon0/temp2_input","temperatureC":48},{"sensor":"/sys/class/thermal/thermal_zone0/temp","temperatureC":42.5}]}
    ```
 
    - `timestamp`: UTC ISO-8601 with exactly millisecond precision, `yyyy-MM-dd'T'HH:mm:ss.fff'Z'`, invariant culture.
    - `type`: always `"temperature_alert"`.
    - `temperatureC`: JSON number equal to the winning sensor's millidegrees divided by 1000; representation must not depend on host culture.
    - `sensor`: absolute path of the winning sensor file.
+   - `sensors`: array of every readable, valid sensor, sorted by `sensor` path using ordinal comparison. Each entry has `sensor` (absolute path) followed by `temperatureC` (millidegrees divided by 1000). The winning `sensor`/`temperatureC` pair is also present in this list.
 10. **Stream usage.** Alert JSON goes to stdout and is flushed immediately after each line. Diagnostic and error messages go to stderr. Alerts are never duplicated in diagnostics. If writing an alert fails, log an error to stderr and continue to the next interval.
 11. **Startup timing (confirmed 2026-12-18).** The first alert is emitted immediately after successful startup validation; subsequent alerts follow the configured interval. Intervals are measured with a monotonic timer.
 12. **No overlap / no bursts.** Temperature reads and alert writes are sequential. If work takes longer than an interval, ticks never run concurrently and missed ticks are coalesced rather than emitted as a catch-up burst.
 13. **Shutdown.** SIGTERM and Ctrl+C stop the service promptly and exit with code 0. No alert is started after cancellation is requested.
-14. **Configuration (confirmed 2026-12-18).**
+14. **Configuration (updated 2026-12-18).**
     - `TEMPERATURE_ALERT_INTERVAL_SECONDS`: integer number of seconds from `1` through `4,294,967` (the system timer limit), default `60`.
     - `TEMPERATURE_SYSFS_ROOT`: absolute filesystem directory, default `/sys`.
+    - `TEMPERATURE_ALERT_DB_PATH`: filesystem path for the SQLite database, default `./data/temperature-alerts.db` resolved to an absolute path from the current working directory. Relative paths are allowed. Missing parent directories are created at startup.
     Invalid configuration fails fast at startup with a clear stderr error and non-zero exit code before any alert.
-15. **Runtime isolation.** The service reads only local files under the configured sysfs root. No network calls, telemetry, shells, or external tools. The container must run as a non-root user and support a read-only root filesystem with no writable volumes.
+15. **Runtime isolation (updated 2026-12-18).** The service reads sensor files only under the configured sysfs root and writes alerts only to stdout and the configured SQLite database. No network calls, telemetry, shells, or external tools. The container runs as a non-root user and supports a read-only root filesystem when a writable volume is mounted at the database directory (`/app/data` by default).
 16. **Runtime sensor loss (confirmed 2026-12-18).** If all sensors become unreadable after a successful startup, log an error to stderr, emit no alert for that tick, and keep retrying on each subsequent interval; resume alerts when a valid sensor returns.
+17. **SQLite persistence (confirmed 2026-12-18).** Every emitted alert is also stored in the configured SQLite database in the same tick, using the same timestamp as the JSON alert. The schema is created automatically at startup if absent:
+    - `temperature_alerts`: `id` (integer primary key autoincrement), `timestamp` (text, UTC ISO-8601 with millisecond precision), `type` (text, `temperature_alert`), `temperature_c` (real, winning sensor temperature), `sensor` (text, winning sensor path).
+    - `temperature_readings`: `id` (integer primary key autoincrement), `alert_id` (integer foreign key to `temperature_alerts.id`), `sensor` (text), `temperature_c` (real).
+    The alert row and its sensor rows are written in one transaction. If the database cannot be created, opened, or initialized at startup, exit non-zero with a clear error on stderr before emitting any alert. If a runtime database write fails, log an error to stderr and continue; stdout emission is independent and still attempted.
 
 ## Behavior / acceptance scenarios
 
@@ -59,13 +65,16 @@ Provide a small .NET background service for personal use that runs in Docker on 
 - **S10 Graceful shutdown.** Given the service is waiting for the next tick, when SIGTERM/Ctrl+C is received, then it exits promptly with code 0 and emits no further alerts.
 - **S11 Docker run.** Given the built image and a Linux host with `/sys/class/thermal` and/or `/sys/class/hwmon`, when the container runs with those paths mounted read-only and no root user or writable root filesystem, then it emits the initial alert and one per interval, and stops cleanly on `docker stop`.
 - **S12 Docker fail-fast.** Given the image and `TEMPERATURE_SYSFS_ROOT=/nonexistent`, when the container runs, then it exits non-zero with a clear stderr error and empty stdout.
+- **S13 Per-sensor list.** Given multiple valid thermal and hwmon sensors, when an alert is emitted, then `sensors` lists every readable sensor sorted ordinally by path with Celsius values, while `temperatureC`/`sensor` still report the highest sensor.
+- **S14 Database persistence.** Given a valid config and sensors, when an alert is emitted, then one `temperature_alerts` row and one `temperature_readings` row per readable sensor exist in the SQLite database with the same timestamp and values as the JSON line.
+- **S15 Database startup failure.** Given a database path that cannot be created or opened (for example a path whose parent is an existing file), when the service starts, then nothing is written to stdout, a clear error is written to stderr, and the exit code is non-zero.
 
 ## Out of scope
 
 - Threshold-based alerts, severity levels, or alert suppression.
 - Windows/macOS hosts, Docker Desktop on macOS/Windows (no host temperature sensors), or remote sensors.
 - GPU/NVMe-specific vendor APIs; only generic sysfs thermal/hwmon files.
-- Notification transports, webhooks, HTTP endpoints, metrics, persistence, or log shipping.
+- Notification transports, webhooks, HTTP endpoints, metrics, log shipping, database migrations/retention tooling, or remote databases.
 - Shelling out to tools such as `sensors` or reading `/proc` alternatives.
 - Multi-service orchestration, Kubernetes manifests, or CI pipelines.
 
@@ -76,22 +85,27 @@ Provide a small .NET background service for personal use that runs in Docker on 
 - **OQ-3 (Resolved 2026-12-18).** Add `TEMPERATURE_ALERT_INTERVAL_SECONDS` (default 60) and `TEMPERATURE_SYSFS_ROOT` (default `/sys`).
 - **OQ-4 (Resolved 2026-12-18).** Target framework is `net11.0`.
 - **OQ-5 (Resolved 2026-12-18).** Use `Microsoft.Extensions.TimeProvider.Testing` as a test-only dependency for deterministic time in worker tests.
+- **OQ-6 (Resolved 2026-12-18).** Keep the JSON-line stdout output and also save each alert to SQLite.
+- **OQ-7 (Resolved 2026-12-18).** Configure the database path with `TEMPERATURE_ALERT_DB_PATH`, defaulting to `./data/temperature-alerts.db` resolved from the current working directory.
+- **OQ-8 (Resolved 2026-12-18).** Store structured alert rows in `temperature_alerts` plus one row per sensor in `temperature_readings`.
+- **OQ-9 (Resolved 2026-12-18).** Keep the existing highest `temperatureC`/`sensor` fields and add a sorted `sensors` array of `{sensor, temperatureC}` objects.
 
 ## Delivery notes
 
 - Target framework: `net11.0`; implemented and verified with the .NET 11.0.100 SDK.
-- Console service with a `PeriodicTimer` / `TimeProvider` loop, packaged in a multi-stage Dockerfile whose final image runs as the non-root `app` user.
-- Build and run with the host sysfs tree mounted read-only:
+- Console service with a `PeriodicTimer` / `TimeProvider` loop, packaged in a multi-stage Dockerfile whose final image runs as the non-root `app` user. Alerts are written to stdout and persisted with `Microsoft.Data.Sqlite`.
+- Build and run with the host sysfs tree mounted read-only and a writable volume for the database:
 
   ```sh
   docker build -t temperature-alert .
   docker run --rm \
     --read-only --cap-drop=ALL --security-opt=no-new-privileges --network none \
     --mount type=bind,source=/sys,target=/sys,readonly \
+    --mount type=volume,source=temperature-alert-data,target=/app/data \
     temperature-alert
   ```
 
-- Verification (2026-12-18): release build succeeded with warnings treated as errors; 62 tests passed with no skips; process checks verified SIGTERM, SIGINT, stream separation, culture-independent JSON, and startup failures. Docker checklist D1–D6 passed using a read-only synthetic sysfs bind mount with no network, capabilities, writable root filesystem, or writable volumes.
+- Verification (2026-12-18, SQLite and per-sensor update): release build succeeded with warnings treated as errors; 77 tests passed with no skips; process tests verified stream separation, SIGTERM/SIGINT shutdown, culture-independent JSON, startup failures, and SQLite persistence of alert and sensor rows. Earlier Docker checklist D1–D6 passed using a read-only synthetic sysfs bind mount; D2/D6/D7 now require the `/app/data` database volume and should be rechecked on the target host.
 
 ## Links
 

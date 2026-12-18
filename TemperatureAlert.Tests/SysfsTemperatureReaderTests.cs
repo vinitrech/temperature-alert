@@ -11,11 +11,31 @@ public sealed class SysfsTemperatureReaderTests
         var expectedSensor = fixture.CreateFile("sys/class/hwmon/hwmon0/temp1_input", "52125");
         fixture.CreateFile("sys/class/hwmon/hwmon0/temp2_input", "48000");
 
-        var reading = CreateReader(fixture, "sys").Read();
+        var snapshot = CreateReader(fixture, "sys").Read();
 
-        reading.Should().NotBeNull();
-        reading.MillidegreesCelsius.Should().Be(52125);
-        reading.SensorPath.Should().Be(expectedSensor);
+        snapshot.Should().NotBeNull();
+        snapshot!.Highest.MillidegreesCelsius.Should().Be(52125);
+        snapshot.Highest.SensorPath.Should().Be(expectedSensor);
+    }
+
+    [Fact]
+    public void Read_ReturnsAllValidSensorsSortedByOrdinalPath()
+    {
+        using var fixture = new TemporaryDirectory();
+        var thermal = fixture.CreateFile("sys/class/thermal/thermal_zone0/temp", "42500");
+        var hwmonTemp2 = fixture.CreateFile("sys/class/hwmon/hwmon0/temp2_input", "48000");
+        var hwmonTemp1 = fixture.CreateFile("sys/class/hwmon/hwmon0/temp1_input", "52125");
+        fixture.CreateFile("sys/class/hwmon/hwmon0/temp3_input", "not-a-number");
+
+        var snapshot = CreateReader(fixture, "sys").Read();
+
+        snapshot.Should().NotBeNull();
+        snapshot!.Readings.Select(reading => reading.SensorPath).Should().Equal(
+            hwmonTemp1,
+            hwmonTemp2,
+            thermal);
+        snapshot.Readings.Select(reading => reading.MillidegreesCelsius).Should().Equal(52125, 48000, 42500);
+        snapshot.Highest.SensorPath.Should().Be(hwmonTemp1);
     }
 
     [Fact]
@@ -26,10 +46,11 @@ public sealed class SysfsTemperatureReaderTests
         var expectedSensor = fixture.CreateFile("sys/class/hwmon/hwmon0/temp10_input", "50000");
         fixture.CreateFile("sys/class/thermal/thermal_zone0/temp", "50000");
 
-        var reading = CreateReader(fixture, "sys").Read();
+        var snapshot = CreateReader(fixture, "sys").Read();
 
-        reading.Should().NotBeNull();
-        reading.SensorPath.Should().Be(expectedSensor);
+        snapshot.Should().NotBeNull();
+        snapshot!.Highest.SensorPath.Should().Be(expectedSensor);
+        snapshot.Readings.Should().HaveCount(3);
     }
 
     [Fact]
@@ -44,10 +65,10 @@ public sealed class SysfsTemperatureReaderTests
         fixture.CreateDirectory("sys/class/thermal/not_a_zone");
         fixture.CreateFile("sys/class/thermal/not_a_zone/temp", "99000");
 
-        var reading = CreateReader(fixture, "sys").Read();
+        var snapshot = CreateReader(fixture, "sys").Read();
 
-        reading.Should().NotBeNull();
-        reading.SensorPath.Should().Be(expectedSensor);
+        snapshot.Should().NotBeNull();
+        snapshot!.Readings.Should().ContainSingle().Which.SensorPath.Should().Be(expectedSensor);
     }
 
     [Theory]
@@ -59,11 +80,11 @@ public sealed class SysfsTemperatureReaderTests
         using var fixture = new TemporaryDirectory();
         var sensor = fixture.CreateFile("sys/class/thermal/thermal_zone0/temp", contents);
 
-        var reading = CreateReader(fixture, "sys").Read();
+        var snapshot = CreateReader(fixture, "sys").Read();
 
-        reading.Should().NotBeNull();
-        reading.MillidegreesCelsius.Should().Be(expected);
-        reading.SensorPath.Should().Be(sensor);
+        snapshot.Should().NotBeNull();
+        snapshot!.Highest.MillidegreesCelsius.Should().Be(expected);
+        snapshot.Highest.SensorPath.Should().Be(sensor);
     }
 
     [Theory]
@@ -78,9 +99,9 @@ public sealed class SysfsTemperatureReaderTests
         using var fixture = new TemporaryDirectory();
         fixture.CreateFile("sys/class/thermal/thermal_zone0/temp", contents);
 
-        var reading = CreateReader(fixture, "sys").Read();
+        var snapshot = CreateReader(fixture, "sys").Read();
 
-        reading.Should().BeNull();
+        snapshot.Should().BeNull();
     }
 
     [Fact]
@@ -93,10 +114,10 @@ public sealed class SysfsTemperatureReaderTests
         File.CreateSymbolicLink(brokenLink, Path.Combine(fixture.DirectoryPath, "missing"));
         var expectedSensor = fixture.CreateFile("sys/class/hwmon/hwmon1/temp1_input", "37000");
 
-        var reading = CreateReader(fixture, "sys").Read();
+        var snapshot = CreateReader(fixture, "sys").Read();
 
-        reading.Should().NotBeNull();
-        reading.SensorPath.Should().Be(expectedSensor);
+        snapshot.Should().NotBeNull();
+        snapshot!.Readings.Should().ContainSingle().Which.SensorPath.Should().Be(expectedSensor);
     }
 
     [Fact]
@@ -120,9 +141,9 @@ public sealed class SysfsTemperatureReaderTests
         var hwmonClass = fixture.CreateDirectory("sys/class/hwmon");
         Directory.CreateSymbolicLink(Path.Combine(hwmonClass, "hwmon0"), outsideDevice);
 
-        var reading = CreateReader(fixture, "sys").Read();
+        var snapshot = CreateReader(fixture, "sys").Read();
 
-        reading.Should().BeNull();
+        snapshot.Should().BeNull();
     }
 
     [Fact]
@@ -133,9 +154,9 @@ public sealed class SysfsTemperatureReaderTests
         var device = fixture.CreateDirectory("sys/class/hwmon/hwmon0");
         File.CreateSymbolicLink(Path.Combine(device, "temp1_input"), outsideSensor);
 
-        var reading = CreateReader(fixture, "sys").Read();
+        var snapshot = CreateReader(fixture, "sys").Read();
 
-        reading.Should().BeNull();
+        snapshot.Should().BeNull();
     }
 
     [Fact]
@@ -147,11 +168,11 @@ public sealed class SysfsTemperatureReaderTests
         var sensorLink = Path.Combine(thermalClass, "thermal_zone0");
         Directory.CreateSymbolicLink(sensorLink, Path.GetDirectoryName(targetFile)!);
 
-        var reading = CreateReader(fixture, "sys").Read();
+        var snapshot = CreateReader(fixture, "sys").Read();
 
-        reading.Should().NotBeNull();
-        reading.MillidegreesCelsius.Should().Be(47000);
-        reading.SensorPath.Should().Be(Path.Combine(sensorLink, "temp"));
+        snapshot.Should().NotBeNull();
+        snapshot!.Highest.MillidegreesCelsius.Should().Be(47000);
+        snapshot.Highest.SensorPath.Should().Be(Path.Combine(sensorLink, "temp"));
     }
 
     private static SysfsTemperatureReader CreateReader(TemporaryDirectory fixture, string relativeRoot) =>

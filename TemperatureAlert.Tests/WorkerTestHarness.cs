@@ -10,18 +10,21 @@ internal sealed class WorkerTestHarness : IAsyncDisposable
         ITemperatureReader reader,
         int intervalSeconds = 5,
         TextWriter? output = null,
-        FakeTimeProvider? timeProvider = null)
+        FakeTimeProvider? timeProvider = null,
+        RecordingAlertStore? store = null)
     {
         Reader = reader;
         Output = output ?? new StringWriter();
         Error = new StringWriter();
         Time = timeProvider ?? new FakeTimeProvider(new DateTimeOffset(2026, 12, 18, 13, 16, 0, TimeSpan.Zero));
         Shutdown = new CancellationTokenSource();
+        Store = store ?? new RecordingAlertStore();
 
         Worker = new TemperatureAlertWorker(
-            new AlertOptions(intervalSeconds, "/sys"),
+            new AlertOptions(intervalSeconds, "/sys", "/tmp/temperature-alerts-test.db"),
             Reader,
             new AlertWriter(Output),
+            Store,
             new DiagnosticWriter(Error),
             Time);
     }
@@ -35,6 +38,8 @@ internal sealed class WorkerTestHarness : IAsyncDisposable
     public FakeTimeProvider Time { get; }
 
     public CancellationTokenSource Shutdown { get; }
+
+    public RecordingAlertStore Store { get; }
 
     public TemperatureAlertWorker Worker { get; }
 

@@ -35,10 +35,12 @@ public static class Program
 
         try
         {
+            using var store = new SqliteAlertStore(options.DatabasePath);
             var worker = new TemperatureAlertWorker(
                 options,
                 new SysfsTemperatureReader(options.SysfsRoot),
                 new AlertWriter(Console.Out),
+                store,
                 diagnostics,
                 TimeProvider.System);
 
@@ -46,6 +48,11 @@ public static class Program
             return 0;
         }
         catch (StartupValidationException exception)
+        {
+            diagnostics.WriteError(exception.Message);
+            return 1;
+        }
+        catch (AlertStorageException exception)
         {
             diagnostics.WriteError(exception.Message);
             return 1;

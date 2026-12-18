@@ -13,7 +13,7 @@ updated: 2026-12-18
 - **Time control:** `TimeProvider` abstraction; tests use a fake provider (`Microsoft.Extensions.TimeProvider.Testing`, test-only dependency, confirmed 2026-12-18) to advance time deterministically.
 - **Target framework:** `net11.0`.
 - **Filesystem fixtures:** temp directories laid out like a sysfs tree, cleaned up per test; no dependence on the host's real `/sys`.
-- **Process smoke tests:** invoke the published/built binary with a temp sysfs root and a 1-second interval to verify exit codes and stream separation. Docker checks are an explicit manual acceptance checklist.
+- **Process smoke tests:** invoke the published/built binary with a temp sysfs root and a 1-second interval to verify exit codes, stream separation, and SQLite output.
 
 ## Test design seams
 
@@ -145,25 +145,14 @@ These run as xUnit process-level tests against the built binary, or as the smoke
 | S8 Runtime sensor loss | Worker 5–6 |
 | S9 Culture independence | Formatter 5, Composition 4 |
 | S10 Graceful shutdown | Worker 3, 9, 10, Composition 1 |
-| S11 Docker run | Manual checklist D1–D4 |
-| S12 Docker fail-fast | Manual checklist D5 |
+| S11 Direct CLI run | Composition 1/6 |
+| S12 CLI fail-fast | Composition 2/4 |
 | S13 Per-sensor list | Reader 15, Formatter 6/9, Composition 1/6 |
 | S14 Database persistence | Store 1–3, Worker 10, Composition 6 |
 | S15 Database startup failure | Store 4, Composition 4 |
-
-## Manual Docker acceptance checklist
-
-- **D1 Build:** `docker build` succeeds with the latest stable .NET SDK/runtime images; final image runs as non-root.
-- **D2 Run:** with `/sys/class/thermal` and/or `/sys/class/hwmon` mounted read-only and a writable volume mounted at `/app/data`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, the container logs the initial JSON alert to stdout and then one per minute (use interval override for faster verification).
-- **D3 Schema:** `docker logs` lines parse as JSON with the exact spec fields and values that match a direct read of the winning sysfs file, including the sorted `sensors` array.
-- **D4 Stop:** `docker stop` exits 0 within a few seconds and emits no alerts after shutdown begins.
-- **D5 Fail fast:** running with `TEMPERATURE_SYSFS_ROOT=/nonexistent` exits non-zero with a clear stderr error and empty stdout.
-- **D6 Isolation:** no network access is required; container works with `--network none`; only the `/app/data` database volume is writable.
-- **D7 Database:** the mounted volume contains the SQLite database with `temperature_alerts` and `temperature_readings` rows matching the emitted JSON.
 
 ## Definition of done
 
 - All unit suites pass with `dotnet test`; no skipped tests without documented reason.
 - Build has no warnings (treat warnings as errors in the project).
-- Manual Docker checklist D1–D7 verified on a Linux host with temperature sensors.
 - Spec open questions OQ-1..OQ-9 resolved and recorded in the spec.

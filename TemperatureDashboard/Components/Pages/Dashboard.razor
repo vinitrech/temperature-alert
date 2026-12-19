@@ -1,6 +1,8 @@
 @page "/"
 @using TemperatureDashboard
+@implements IDisposable
 @inject TemperatureDashboardStore Store
+@inject DashboardChangeMonitor ChangeMonitor
 @inject DashboardOptions Options
 @inject IJSRuntime JS
 
@@ -11,7 +13,10 @@
         <h1>Temperature Dashboard</h1>
         <p class="database-path">Database: <code>@Options.DatabasePath</code></p>
     </div>
-    <button class="refresh-button" @onclick="Refresh">Refresh</button>
+    <div class="topbar-actions">
+        <span class="live-indicator" title="Updates automatically when new temperature alerts are stored">Live</span>
+        <button class="refresh-button" @onclick="Refresh">Refresh</button>
+    </div>
 </header>
 
 @if (_data is null)
@@ -169,13 +174,47 @@ else
     private AlertDetails? _details;
     private string? _detailsError;
     private int _clientUtcOffsetMinutes;
+    private bool _disposed;
 
     private TemperatureSession? SelectedSession =>
         _data?.Sessions.FirstOrDefault(session => session.Number == _selectedSessionNumber);
 
     protected override void OnInitialized()
     {
+        ChangeMonitor.Changed += OnDatabaseChanged;
         Reload(preserveSelection: false);
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        ChangeMonitor.Changed -= OnDatabaseChanged;
+    }
+
+    private void OnDatabaseChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                Reload(preserveSelection: true);
+                StateHasChanged();
+            });
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException)
+        {
+            // The circuit closed while the update was scheduled.
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

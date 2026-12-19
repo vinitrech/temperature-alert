@@ -24,6 +24,8 @@ builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton(new TemperatureDashboardStore(options.DatabasePath));
+builder.Services.AddSingleton(new DashboardChangeMonitor(options.DatabasePath));
+builder.Services.AddHostedService<DashboardLiveUpdateService>();
 
 var app = builder.Build();
 

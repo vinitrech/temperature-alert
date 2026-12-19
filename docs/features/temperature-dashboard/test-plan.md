@@ -22,6 +22,7 @@ updated: 2026-12-19
 - `TemperatureDashboardStore`: opens SQLite read-only and loads alerts/sessions plus alert details with related readings, returning clear missing-database and load-error results.
 - `TimelineGeometry`: computes timeline point positions and axis ranges in a culture-independent way.
 - `Dashboard` component / timeline chart: renders sessions, timeline points, and details; verified by unit-adjacent geometry tests and an HTTP smoke check.
+- `DashboardChangeMonitor` / `DashboardLiveUpdateService`: fingerprints the SQLite database read-only, raises a change event when the file or alert/reading data changes, and polls on the configured interval.
 
 ## Unit test suites
 
@@ -71,10 +72,20 @@ Cases:
 ### 5. Hosting / composition
 
 Cases:
-1. Dashboard process starts against a temp SQLite database and serves `/` with HTTP 200 containing the dashboard heading, session summary, and timeline markup.
+1. Dashboard process starts against a temp SQLite database and serves `/` with HTTP 200 containing the dashboard heading, session summary, timeline markup, and `Live` indicator.
 2. Dashboard does not create a missing database on startup or page load.
 3. Invalid `TEMPERATURE_DASHBOARD_SESSION_GAP_SECONDS` exits non-zero with stderr error and empty/insignificant stdout.
 4. Served page includes the local client script used to read the browser UTC offset (SSR initially renders UTC).
+
+### 6. Live updates
+
+Cases:
+1. Baseline check on a missing database raises no change event and creates no files.
+2. Writing a new alert raises the change event once, and repeated checks with no changes raise none.
+3. Creating a missing database later, deleting it, or changing an existing file with missing tables raises change events for each transition.
+4. Adding readings or alerts changes the fingerprint and raises an event.
+5. Polling leaves database rows and schema unchanged.
+6. `DashboardLiveUpdateService` polls on the configured interval and raises change events for new writes until cancelled.
 
 ## Scenario traceability
 
@@ -92,6 +103,10 @@ Cases:
 | S10 Read failure | Store 3 |
 | S11 Browser-local timestamps | Store 9, Composition 4 |
 | S12 Sensor names | Store 8 + component rendering |
+| S13 Live updates | Live updates 1–6, Composition 1 |
+| S14 Selection preserved on live update | Component behavior + manual check |
+| S15 Database lifecycle live updates | Live updates 1, 3, 5 |
+| S16 Manual refresh still works | Store 2 + manual check |
 
 ## Definition of done
 

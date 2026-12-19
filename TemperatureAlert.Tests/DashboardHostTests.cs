@@ -41,6 +41,8 @@ public sealed class DashboardHostTests
             html.Should().Contain("timeline-point");
             html.Should().Contain("Click a point on the timeline");
             html.Should().Contain("dashboard-client.js");
+            html.Should().Contain("live-indicator");
+            html.Should().Contain("Live");
 
             using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
             var css = await client.GetAsync("/app.css");

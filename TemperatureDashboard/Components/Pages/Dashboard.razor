@@ -1,0 +1,237 @@
+@page "/"
+@using TemperatureDashboard
+@inject TemperatureDashboardStore Store
+@inject DashboardOptions Options
+
+<PageTitle>Temperature Dashboard</PageTitle>
+
+<header class="topbar">
+    <div>
+        <h1>Temperature Dashboard</h1>
+        <p class="database-path">Database: <code>@Options.DatabasePath</code></p>
+    </div>
+    <button class="refresh-button" @onclick="Refresh">Refresh</button>
+</header>
+
+@if (_data is null)
+{
+    <p class="notice">Loading...</p>
+}
+else if (_data.ErrorMessage is not null)
+{
+    <div class="notice error">@_data.ErrorMessage</div>
+}
+else if (!_data.DatabaseExists)
+{
+    <div class="notice">
+        Database not found at '<code>@Options.DatabasePath</code>'. Start TemperatureAlert or set
+        TEMPERATURE_ALERT_DB_PATH.
+    </div>
+}
+else if (_data.Sessions.Count == 0)
+{
+    <div class="notice">No temperature alerts found in the database.</div>
+}
+else
+{
+    <section class="panel">
+        <div class="panel-header">
+            <div>
+                <h2>Sessions</h2>
+                <p class="hint">A gap greater than @DashboardFormat.Duration(Options.SessionGap) starts a new session.</p>
+            </div>
+        </div>
+
+        <div class="table-wrap">
+            <table class="data-table session-table">
+                <thead>
+                    <tr>
+                        <th>Session</th>
+                        <th>Start (UTC)</th>
+                        <th>End (UTC)</th>
+                        <th>Duration</th>
+                        <th>Alerts</th>
+                        <th>Min</th>
+                        <th>Max</th>
+                        <th>Avg</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var session in _data.Sessions.OrderByDescending(session => session.Number))
+                    {
+                        <tr class="@(session.Number == _selectedSessionNumber ? "selected" : null)"
+                            @onclick="() => SelectSession(session.Number)">
+                            <td class="session-number">#@session.Number</td>
+                            <td>@DashboardFormat.Timestamp(session.Start)</td>
+                            <td>@DashboardFormat.Timestamp(session.End)</td>
+                            <td>@DashboardFormat.Duration(session.Duration)</td>
+                            <td>@session.AlertCount</td>
+                            <td>@DashboardFormat.Temperature(session.MinimumTemperatureC)</td>
+                            <td>@DashboardFormat.Temperature(session.MaximumTemperatureC)</td>
+                            <td>@DashboardFormat.Temperature(session.AverageTemperatureC)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    @if (SelectedSession is { } selectedSession)
+    {
+        <section class="panel">
+            <div class="panel-header">
+                <div>
+                    <h2>Session #@selectedSession.Number timeline</h2>
+                    <p class="hint">
+                        @DashboardFormat.Timestamp(selectedSession.Start) to
+                        @DashboardFormat.Timestamp(selectedSession.End) · @selectedSession.AlertCount alert(s)
+                    </p>
+                </div>
+            </div>
+
+            <TimelineChart Session="selectedSession"
+                           SelectedAlertId="_selectedAlertId"
+                           OnSelect="SelectAlert" />
+        </section>
+
+        <section class="panel">
+            <h2>Alert details</h2>
+
+            @if (_detailsError is not null)
+            {
+                <div class="notice error">@_detailsError</div>
+            }
+            else if (_details is null)
+            {
+                <p class="hint">Click a point on the timeline to see its related sensor readings.</p>
+            }
+            else
+            {
+                <dl class="details-grid">
+                    <dt>Alert</dt>
+                    <dd>#@_details.Alert.Id</dd>
+                    <dt>Timestamp</dt>
+                    <dd>@DashboardFormat.DetailedTimestamp(_details.Alert.Timestamp)</dd>
+                    <dt>Type</dt>
+                    <dd>@_details.Alert.Type</dd>
+                    <dt>Highest temperature</dt>
+                    <dd>@DashboardFormat.Temperature(_details.Alert.TemperatureC)</dd>
+                    <dt>Winning sensor</dt>
+                    <dd><code>@_details.Alert.Sensor</code></dd>
+                </dl>
+
+                <h3>Related sensor readings (@_details.Readings.Count)</h3>
+                @if (_details.Readings.Count == 0)
+                {
+                    <p class="hint">No sensor readings are stored for this alert.</p>
+                }
+                else
+                {
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Sensor</th>
+                                    <th>Temperature</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var reading in _details.Readings)
+                                {
+                                    <tr>
+                                        <td><code>@reading.Sensor</code></td>
+                                        <td>@DashboardFormat.Temperature(reading.TemperatureC)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            }
+        </section>
+    }
+}
+
+@code {
+    private DashboardData? _data;
+    private int? _selectedSessionNumber;
+    private long? _selectedAlertId;
+    private AlertDetails? _details;
+    private string? _detailsError;
+
+    private TemperatureSession? SelectedSession =>
+        _data?.Sessions.FirstOrDefault(session => session.Number == _selectedSessionNumber);
+
+    protected override void OnInitialized()
+    {
+        Reload(preserveSelection: false);
+    }
+
+    private void Refresh()
+    {
+        Reload(preserveSelection: true);
+    }
+
+    private void Reload(bool preserveSelection)
+    {
+        var previousSessionNumber = preserveSelection ? _selectedSessionNumber : null;
+        var previousAlertId = preserveSelection ? _selectedAlertId : null;
+
+        var data = Store.LoadDashboard(Options.SessionGap);
+        _data = data;
+
+        if (data.Sessions.Count == 0)
+        {
+            _selectedSessionNumber = null;
+            ClearDetails();
+            return;
+        }
+
+        var selectedSession = previousSessionNumber is { } number
+            ? data.Sessions.FirstOrDefault(session => session.Number == number)
+            : null;
+        selectedSession ??= data.Sessions[^1];
+        _selectedSessionNumber = selectedSession.Number;
+
+        if (previousAlertId is { } alertId
+            && selectedSession.Alerts.Any(alert => alert.Id == alertId))
+        {
+            SelectAlert(alertId);
+        }
+        else
+        {
+            ClearDetails();
+        }
+    }
+
+    private void SelectSession(int sessionNumber)
+    {
+        _selectedSessionNumber = sessionNumber;
+        ClearDetails();
+    }
+
+    private void SelectAlert(long alertId)
+    {
+        _selectedAlertId = alertId;
+
+        try
+        {
+            _details = Store.LoadAlert(alertId);
+            _detailsError = _details is null
+                ? "Alert no longer exists in the database."
+                : null;
+        }
+        catch (DashboardDataException exception)
+        {
+            _details = null;
+            _detailsError = exception.Message;
+        }
+    }
+
+    private void ClearDetails()
+    {
+        _selectedAlertId = null;
+        _details = null;
+        _detailsError = null;
+    }
+}

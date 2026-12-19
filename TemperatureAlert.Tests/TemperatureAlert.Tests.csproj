@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\TemperatureAlert\TemperatureAlert.csproj" />
+    <ProjectReference Include="..\TemperatureDashboard\TemperatureDashboard.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,0 +1,145 @@
+@using System.Globalization
+
+<svg class="timeline-chart"
+     viewBox="0 0 900 340"
+     role="img"
+     aria-label="@($"Temperature timeline for session {Session.Number}")">
+    <rect class="chart-background"
+          x="@TimelineGeometry.PlotLeft"
+          y="@TimelineGeometry.PlotTop"
+          width="@TimelineGeometry.PlotWidth"
+          height="@TimelineGeometry.PlotHeight" />
+
+    @foreach (var tick in YTicks)
+    {
+        <line class="grid-line"
+              x1="@TimelineGeometry.PlotLeft"
+              x2="@(TimelineGeometry.PlotLeft + TimelineGeometry.PlotWidth)"
+              y1="@DashboardFormat.Coordinate(tick.Y)"
+              y2="@DashboardFormat.Coordinate(tick.Y)" />
+        @AxisText(
+            TimelineGeometry.PlotLeft - 8,
+            tick.Y + 4,
+            "end",
+            DashboardFormat.Temperature(tick.Value))
+    }
+
+    @foreach (var tick in XTicks)
+    {
+        <line class="grid-line"
+              x1="@DashboardFormat.Coordinate(tick.X)"
+              x2="@DashboardFormat.Coordinate(tick.X)"
+              y1="@TimelineGeometry.PlotTop"
+              y2="@(TimelineGeometry.PlotTop + TimelineGeometry.PlotHeight)" />
+        @AxisText(
+            tick.X,
+            TimelineGeometry.PlotTop + TimelineGeometry.PlotHeight + 24,
+            tick.Anchor,
+            tick.Label)
+    }
+
+    <polyline class="timeline-line"
+              points="@PolylinePoints"
+              fill="none" />
+
+    @foreach (var point in _layout.Points)
+    {
+        var isSelected = point.Alert.Id == SelectedAlertId;
+        <circle class="@(isSelected ? "timeline-point selected" : "timeline-point")"
+                cx="@DashboardFormat.Coordinate(point.X)"
+                cy="@DashboardFormat.Coordinate(point.Y)"
+                r="@(isSelected ? 9 : 7)"
+                @onclick="() => OnSelect.InvokeAsync(point.Alert.Id)">
+            <title>@DashboardFormat.DetailedTimestamp(point.Alert.Timestamp) - @DashboardFormat.Temperature(point.Alert.TemperatureC)</title>
+        </circle>
+    }
+</svg>
+
+@code {
+    private TimelineLayout _layout = null!;
+    private IReadOnlyList<(double Y, double Value)> _yTicks = Array.Empty<(double, double)>();
+    private string _polylinePoints = string.Empty;
+
+    [Parameter, EditorRequired]
+    public TemperatureSession Session { get; set; } = default!;
+
+    [Parameter]
+    public long? SelectedAlertId { get; set; }
+
+    [Parameter]
+    public EventCallback<long> OnSelect { get; set; }
+
+    private IReadOnlyList<(double Y, double Value)> YTicks => _yTicks;
+
+    private IReadOnlyList<TimeTick> XTicks { get; set; } = Array.Empty<TimeTick>();
+
+    private string PolylinePoints => _polylinePoints;
+
+    protected override void OnParametersSet()
+    {
+        _layout = TimelineGeometry.Create(Session);
+        _yTicks = CreateYTicks();
+        XTicks = CreateXTicks();
+        _polylinePoints = string.Join(
+            " ",
+            _layout.Points.Select(point =>
+                $"{DashboardFormat.Coordinate(point.X)},{DashboardFormat.Coordinate(point.Y)}"));
+    }
+
+    private IReadOnlyList<(double Y, double Value)> CreateYTicks()
+    {
+        const int tickCount = 5;
+        var range = _layout.MaximumScaleTemperatureC - _layout.MinimumScaleTemperatureC;
+        var ticks = new List<(double Y, double Value)>(tickCount);
+
+        for (var index = 0; index < tickCount; index++)
+        {
+            var fraction = index / (double)(tickCount - 1);
+            var value = _layout.MaximumScaleTemperatureC - range * fraction;
+            var y = TimelineGeometry.PlotTop + TimelineGeometry.PlotHeight * fraction;
+            ticks.Add((y, value));
+        }
+
+        return ticks;
+    }
+
+    private IReadOnlyList<TimeTick> CreateXTicks()
+    {
+        var start = Session.Start;
+        var end = Session.End;
+
+        if (start == end)
+        {
+            return new[]
+            {
+                new TimeTick(
+                    TimelineGeometry.PlotLeft + TimelineGeometry.PlotWidth / 2,
+                    "/",
+                    DashboardFormat.Timestamp(start))
+            };
+        }
+
+        const int tickCount = 5;
+        var ticks = new List<TimeTick>(tickCount);
+        var durationTicks = (end - start).Ticks;
+
+        for (var index = 0; index < tickCount; index++)
+        {
+            var fraction = index / (double)(tickCount - 1);
+            var timestamp = start.AddTicks((long)(durationTicks * fraction));
+            var x = TimelineGeometry.PlotLeft + TimelineGeometry.PlotWidth * fraction;
+            var anchor = index == 0 ? "start" : index == tickCount - 1 ? "end" : "middle";
+            ticks.Add(new TimeTick(x, anchor, DashboardFormat.ShortTimestamp(timestamp)));
+        }
+
+        return ticks;
+    }
+
+    private static MarkupString AxisText(double x, double y, string anchor, string label) =>
+        new(
+            $"<text class=\"axis-label\" x=\"{DashboardFormat.Coordinate(x)}\" " +
+            $"y=\"{DashboardFormat.Coordinate(y)}\" text-anchor=\"{anchor}\">" +
+            $"{System.Net.WebUtility.HtmlEncode(label)}</text>");
+
+    private sealed record TimeTick(double X, string Anchor, string Label);
+}

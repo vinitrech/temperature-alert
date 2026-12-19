@@ -37,7 +37,8 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
             {
                 if (TryResolveWithinRoot(zonePath, out _))
                 {
-                    ConsiderSensor(Path.Combine(zonePath, "temp"), readings);
+                    var sensorName = ReadSensorName(Path.Combine(zonePath, "type"));
+                    ConsiderSensor(Path.Combine(zonePath, "temp"), sensorName, readings);
                 }
             }
         }
@@ -67,10 +68,13 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
 
                 try
                 {
+                    var deviceName = ReadSensorName(Path.Combine(devicePath, "name"));
                     foreach (var sensorPath in Directory.EnumerateFiles(
                                  devicePath, "temp*_input", SearchOption.TopDirectoryOnly))
                     {
-                        ConsiderSensor(sensorPath, readings);
+                        var labelPath = BuildLabelPath(devicePath, sensorPath);
+                        var sensorName = ComposeSensorName(deviceName, ReadSensorName(labelPath));
+                        ConsiderSensor(sensorPath, sensorName, readings);
                     }
                 }
                 catch (Exception exception) when (IsFileSystemError(exception))
@@ -85,7 +89,7 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
         }
     }
 
-    private void ConsiderSensor(string sensorPath, List<TemperatureReading> readings)
+    private void ConsiderSensor(string sensorPath, string? sensorName, List<TemperatureReading> readings)
     {
         if (!TryResolveWithinRoot(sensorPath, out _))
         {
@@ -107,7 +111,52 @@ public sealed class SysfsTemperatureReader : ITemperatureReader
             return;
         }
 
-        readings.Add(new TemperatureReading(millidegrees, Path.GetFullPath(sensorPath)));
+        readings.Add(new TemperatureReading(millidegrees, Path.GetFullPath(sensorPath), sensorName));
+    }
+
+    private string? ReadSensorName(string path)
+    {
+        if (!TryResolveWithinRoot(path, out var resolvedPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var content = File.ReadAllText(resolvedPath).Trim();
+            return content.Length == 0 ? null : content;
+        }
+        catch (Exception exception) when (IsFileSystemError(exception))
+        {
+            return null;
+        }
+    }
+
+    private static string BuildLabelPath(string devicePath, string sensorPath)
+    {
+        const string inputSuffix = "_input";
+        const string labelSuffix = "_label";
+        var fileName = Path.GetFileName(sensorPath);
+        var labelFileName = fileName.EndsWith(inputSuffix, StringComparison.Ordinal)
+            ? fileName[..^inputSuffix.Length] + labelSuffix
+            : $"{fileName}{labelSuffix}";
+
+        return Path.Combine(devicePath, labelFileName);
+    }
+
+    private static string? ComposeSensorName(string? deviceName, string? label)
+    {
+        if (string.IsNullOrEmpty(deviceName))
+        {
+            return label;
+        }
+
+        if (string.IsNullOrEmpty(label))
+        {
+            return deviceName;
+        }
+
+        return $"{deviceName}: {label}";
     }
 
     private bool TryResolveWithinRoot(string path, out string resolvedPath)

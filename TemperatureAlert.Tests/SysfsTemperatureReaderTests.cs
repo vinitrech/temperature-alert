@@ -175,6 +175,75 @@ public sealed class SysfsTemperatureReaderTests
         snapshot.Highest.SensorPath.Should().Be(Path.Combine(sensorLink, "temp"));
     }
 
+    [Fact]
+    public void Read_ResolvesHwmonAndThermalSensorNames()
+    {
+        using var fixture = new TemporaryDirectory();
+        fixture.CreateFile("sys/class/hwmon/hwmon0/name", " coretemp\n");
+        var temp1 = fixture.CreateFile("sys/class/hwmon/hwmon0/temp1_input", "52125");
+        fixture.CreateFile("sys/class/hwmon/hwmon0/temp1_label", "Package id 0\n");
+        var temp2 = fixture.CreateFile("sys/class/hwmon/hwmon0/temp2_input", "48000");
+        fixture.CreateFile("sys/class/hwmon/hwmon0/temp2_label", "Core 0");
+        var thermal = fixture.CreateFile("sys/class/thermal/thermal_zone0/temp", "42500");
+        fixture.CreateFile("sys/class/thermal/thermal_zone0/type", " x86_pkg_temp\n");
+
+        var snapshot = CreateReader(fixture, "sys").Read();
+
+        snapshot.Should().NotBeNull();
+        snapshot!.Highest.SensorPath.Should().Be(temp1);
+        snapshot.Highest.SensorName.Should().Be("coretemp: Package id 0");
+        snapshot.Readings.Select(reading => reading.SensorPath).Should().Equal(temp1, temp2, thermal);
+        snapshot.Readings.Select(reading => reading.SensorName).Should().Equal(
+            "coretemp: Package id 0",
+            "coretemp: Core 0",
+            "x86_pkg_temp");
+    }
+
+    [Fact]
+    public void Read_UsesAvailableNameMetadataFallbacksAndNullWhenAbsent()
+    {
+        using var fixture = new TemporaryDirectory();
+        fixture.CreateFile("sys/class/hwmon/hwmon0/name", "nvme");
+        var deviceOnly = fixture.CreateFile("sys/class/hwmon/hwmon0/temp1_input", "40000");
+        fixture.CreateFile("sys/class/hwmon/hwmon1/temp1_input", "41000");
+        fixture.CreateFile("sys/class/hwmon/hwmon1/temp1_label", "Composite");
+        var labelOnly = Path.Combine(fixture.DirectoryPath, "sys/class/hwmon/hwmon1/temp1_input");
+        fixture.CreateFile("sys/class/hwmon/hwmon2/name", "  \n");
+        var blankName = fixture.CreateFile("sys/class/hwmon/hwmon2/temp1_input", "42000");
+        fixture.CreateFile("sys/class/hwmon/hwmon2/temp1_label", "  ");
+        var thermal = fixture.CreateFile("sys/class/thermal/thermal_zone0/temp", "43000");
+
+        var snapshot = CreateReader(fixture, "sys").Read();
+
+        snapshot.Should().NotBeNull();
+        snapshot!.Readings.Should().Contain(reading => reading.SensorPath == deviceOnly && reading.SensorName == "nvme");
+        snapshot.Readings.Should().Contain(reading => reading.SensorPath == labelOnly && reading.SensorName == "Composite");
+        snapshot.Readings.Should().Contain(reading => reading.SensorPath == blankName && reading.SensorName == null);
+        snapshot.Readings.Should().Contain(reading => reading.SensorPath == thermal && reading.SensorName == null);
+    }
+
+    [Fact]
+    public void Read_IgnoresNameMetadataOutsideTheConfiguredRoot()
+    {
+        using var fixture = new TemporaryDirectory();
+        var outsideName = fixture.CreateFile("outside/name", "outside-device");
+        var outsideLabel = fixture.CreateFile("outside/temp1_label", "outside-label");
+        var outsideType = fixture.CreateFile("outside/type", "outside-type");
+        var device = fixture.CreateDirectory("sys/class/hwmon/hwmon0");
+        File.CreateSymbolicLink(Path.Combine(device, "name"), outsideName);
+        File.CreateSymbolicLink(Path.Combine(device, "temp1_label"), outsideLabel);
+        var hwmonSensor = fixture.CreateFile("sys/class/hwmon/hwmon0/temp1_input", "47000");
+        var zone = fixture.CreateDirectory("sys/class/thermal/thermal_zone0");
+        File.CreateSymbolicLink(Path.Combine(zone, "type"), outsideType);
+        var thermalSensor = fixture.CreateFile("sys/class/thermal/thermal_zone0/temp", "42000");
+
+        var snapshot = CreateReader(fixture, "sys").Read();
+
+        snapshot.Should().NotBeNull();
+        snapshot!.Readings.Should().Contain(reading => reading.SensorPath == hwmonSensor && reading.SensorName == null);
+        snapshot.Readings.Should().Contain(reading => reading.SensorPath == thermalSensor && reading.SensorName == null);
+    }
+
     private static SysfsTemperatureReader CreateReader(TemporaryDirectory fixture, string relativeRoot) =>
         new(Path.Combine(fixture.DirectoryPath, relativeRoot));
 }

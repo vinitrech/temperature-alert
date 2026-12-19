@@ -2,7 +2,7 @@
 name: System Temperature Alert - Test Plan
 feature: System Temperature Alert
 date: 2026-12-18
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # Test Plan: System Temperature Alert
@@ -48,6 +48,10 @@ Cases:
 13. Does not traverse outside the configured root and returns absolute paths rooted under it.
 14. Does not throw on unexpected I/O errors during enumeration (returns valid readings or "no reading" depending on what is accessible).
 15. Returns every valid sensor sorted by ordinal path while ignoring malformed or invalid siblings.
+16. Hwmon names combine the containing device `name` file with the matching `tempN_label` file (`coretemp: Core 0`), falling back to device name or label alone or `null` when unavailable.
+17. Thermal-zone names use the `type` file; missing/blank/unreadable metadata yields `null` without dropping the sensor.
+18. Metadata files that are blank, unreadable, broken links, or resolve outside the configured root are ignored safely.
+19. Sensor names do not change reading order or highest-sensor tie-breaking.
 
 ### 2. TemperatureAlertFormatter
 
@@ -58,10 +62,11 @@ Cases:
 3. Timestamp is formatted UTC with exactly 3 millisecond digits and `Z`, invariant culture.
 4. Output is a single line with no newline characters inside the JSON and no BOM.
 5. Culture independence: under a comma-decimal culture (e.g. `pt-BR`, `de-DE`), output still uses `.` and identical field structure.
-6. Field names and order match the schema: `timestamp`, `type` (`"temperature_alert"`), `temperatureC`, `sensor`, `sensors`; each sensor entry has `sensor` then `temperatureC`.
+6. Field names and order match the schema: `timestamp`, `type` (`"temperature_alert"`), `temperatureC`, `sensor`, `name`, `sensors`; each sensor entry has `sensor`, `name`, then `temperatureC`.
 7. Sensor path containing characters needing JSON escaping (e.g. quotes/backslashes) produces valid JSON that parses back to the original path.
 8. Two formatter invocations produce no shared mutable state.
 9. Multiple sensors are emitted sorted ordinally by `sensor` path, with the highest sensor also reported in the primary fields.
+10. Missing sensor names serialize as JSON `null`; resolved names appear on both the primary fields and the matching `sensors` entry.
 
 ### 3. AlertWriter
 
@@ -88,10 +93,11 @@ Cases:
 Cases:
 
 1. Creating a store creates missing parent directories, the database file, both tables, and indexes.
-2. Saving an alert writes one `temperature_alerts` row with timestamp, type, winning Celsius value, and sensor path, plus one `temperature_readings` row per readable sensor linked by `alert_id`.
+2. Saving an alert writes one `temperature_alerts` row with timestamp, type, winning Celsius value, sensor path, and sensor name, plus one `temperature_readings` row per readable sensor linked by `alert_id` with its sensor path, name, and temperature.
 3. Saving multiple alerts inserts independent alert and reading rows.
 4. Initialization failures (e.g. parent path is an existing file) throw a clear `AlertStorageException` naming the database path.
 5. Runtime save failures are wrapped in a clear `AlertStorageException` so the worker can log and continue.
+6. Opening an existing earlier-schema database adds missing nullable `sensor_name` columns without losing existing rows.
 
 ### 6. Startup validation
 
@@ -127,7 +133,7 @@ Cases:
 3. Program startup with invalid interval exits non-zero with stderr error and empty stdout.
 4. Program startup with an unwritable database path exits non-zero with stderr error and empty stdout.
 5. Culture environment override (e.g. `LC_ALL=pt_BR.UTF-8` or `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT`) still yields valid period-decimal JSON.
-6. Process-level run writes the alert row and per-sensor reading rows to the configured SQLite database with matching timestamp and values.
+6. Process-level run writes the alert row and per-sensor reading rows to the configured SQLite database with matching timestamp, values, and resolved sensor names.
 
 These run as xUnit process-level tests against the built binary, or as the smoke subset of the manual checklist if process tests are too heavy for the default test command.
 
@@ -150,6 +156,8 @@ These run as xUnit process-level tests against the built binary, or as the smoke
 | S13 Per-sensor list | Reader 15, Formatter 6/9, Composition 1/6 |
 | S14 Database persistence | Store 1–3, Worker 10, Composition 6 |
 | S15 Database startup failure | Store 4, Composition 4 |
+| S16 Sensor names | Reader 16–19, Formatter 6/10, Store 2 |
+| S17 Database migration | Store 6 |
 
 ## Definition of done
 

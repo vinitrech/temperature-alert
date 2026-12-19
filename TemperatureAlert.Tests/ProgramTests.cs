@@ -47,7 +47,10 @@ public sealed class ProgramTests
     {
         using var fixture = new TemporaryDirectory();
         var hwmonSensor = fixture.CreateFile("sys/class/hwmon/hwmon0/temp1_input", "52125");
+        fixture.CreateFile("sys/class/hwmon/hwmon0/name", "coretemp");
+        fixture.CreateFile("sys/class/hwmon/hwmon0/temp1_label", "Package id 0");
         var thermalSensor = fixture.CreateFile("sys/class/thermal/thermal_zone0/temp", "42500");
+        fixture.CreateFile("sys/class/thermal/thermal_zone0/type", "x86_pkg_temp");
         using var process = StartProcess(fixture, intervalSeconds: 60);
 
         try
@@ -56,6 +59,7 @@ public sealed class ProgramTests
             firstLine.Should().NotBeNullOrEmpty();
             using var alert = JsonDocument.Parse(firstLine);
             var timestamp = alert.RootElement.GetProperty("timestamp").GetString();
+            alert.RootElement.GetProperty("name").GetString().Should().Be("coretemp: Package id 0");
 
             SendSignal(process.Id, 15).Should().Be(0);
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
@@ -63,8 +67,13 @@ public sealed class ProgramTests
             (await process.StandardError.ReadToEndAsync()).Should().BeEmpty();
 
             using var connection = OpenDatabase(DatabasePath(fixture));
-            AssertAlertRow(connection, timestamp!, hwmonSensor);
-            AssertReadingRows(connection, hwmonSensor, thermalSensor);
+            AssertAlertRow(connection, timestamp!, hwmonSensor, "coretemp: Package id 0");
+            AssertReadingRows(
+                connection,
+                hwmonSensor,
+                "coretemp: Package id 0",
+                thermalSensor,
+                "x86_pkg_temp");
         }
         finally
         {
@@ -196,10 +205,17 @@ public sealed class ProgramTests
         return connection;
     }
 
-    private static void AssertAlertRow(SqliteConnection connection, string timestamp, string sensor)
+    private static void AssertAlertRow(
+        SqliteConnection connection,
+        string timestamp,
+        string sensor,
+        string sensorName)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT timestamp, type, temperature_c, sensor FROM temperature_alerts;";
+        command.CommandText = """
+            SELECT timestamp, type, temperature_c, sensor, sensor_name
+            FROM temperature_alerts;
+            """;
         using var reader = command.ExecuteReader();
 
         reader.Read().Should().BeTrue();
@@ -207,24 +223,34 @@ public sealed class ProgramTests
         reader.GetString(1).Should().Be("temperature_alert");
         reader.GetDouble(2).Should().Be(52.125d);
         reader.GetString(3).Should().Be(sensor);
+        reader.GetString(4).Should().Be(sensorName);
         reader.Read().Should().BeFalse();
     }
 
-    private static void AssertReadingRows(SqliteConnection connection, string hwmonSensor, string thermalSensor)
+    private static void AssertReadingRows(
+        SqliteConnection connection,
+        string hwmonSensor,
+        string hwmonSensorName,
+        string thermalSensor,
+        string thermalSensorName)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT sensor, temperature_c FROM temperature_readings ORDER BY sensor;";
+        command.CommandText = """
+            SELECT sensor, sensor_name, temperature_c
+            FROM temperature_readings
+            ORDER BY sensor;
+            """;
         using var reader = command.ExecuteReader();
 
-        var readings = new List<(string Sensor, double Temperature)>();
+        var readings = new List<(string Sensor, string SensorName, double Temperature)>();
         while (reader.Read())
         {
-            readings.Add((reader.GetString(0), reader.GetDouble(1)));
+            readings.Add((reader.GetString(0), reader.GetString(1), reader.GetDouble(2)));
         }
 
         readings.Should().Equal(
-            (hwmonSensor, 52.125d),
-            (thermalSensor, 42.5d));
+            (hwmonSensor, hwmonSensorName, 52.125d),
+            (thermalSensor, thermalSensorName, 42.5d));
     }
 
     private static async Task<(int ExitCode, string Output, string Error)> WaitForExit(Process process)

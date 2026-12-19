@@ -67,9 +67,12 @@ public sealed class TemperatureDashboardStore
     private IReadOnlyList<AlertRecord> LoadAlerts()
     {
         using var connection = OpenReadOnly();
+        var sensorNameColumn = HasColumn(connection, "temperature_alerts")
+            ? "sensor_name"
+            : "NULL AS sensor_name";
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT id, timestamp, type, temperature_c, sensor
+        command.CommandText = $"""
+            SELECT id, timestamp, type, temperature_c, sensor, {sensorNameColumn}
             FROM temperature_alerts
             ORDER BY timestamp, id;
             """;
@@ -90,7 +93,8 @@ public sealed class TemperatureDashboardStore
                 timestamp,
                 reader.GetString(2),
                 reader.GetDouble(3),
-                reader.GetString(4)));
+                reader.GetString(4),
+                ReadNullableString(reader, 5)));
         }
 
         return alerts
@@ -101,9 +105,12 @@ public sealed class TemperatureDashboardStore
 
     private static AlertRecord? LoadAlertRecord(SqliteConnection connection, long alertId)
     {
+        var sensorNameColumn = HasColumn(connection, "temperature_alerts")
+            ? "sensor_name"
+            : "NULL AS sensor_name";
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT id, timestamp, type, temperature_c, sensor
+        command.CommandText = $"""
+            SELECT id, timestamp, type, temperature_c, sensor, {sensorNameColumn}
             FROM temperature_alerts
             WHERE id = $id;
             """;
@@ -125,14 +132,18 @@ public sealed class TemperatureDashboardStore
             timestamp,
             reader.GetString(2),
             reader.GetDouble(3),
-            reader.GetString(4));
+            reader.GetString(4),
+            ReadNullableString(reader, 5));
     }
 
     private static IReadOnlyList<SensorReadingRecord> LoadReadings(SqliteConnection connection, long alertId)
     {
+        var sensorNameColumn = HasColumn(connection, "temperature_readings")
+            ? "sensor_name"
+            : "NULL AS sensor_name";
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT id, sensor, temperature_c
+        command.CommandText = $"""
+            SELECT id, sensor, temperature_c, {sensorNameColumn}
             FROM temperature_readings
             WHERE alert_id = $alert_id
             ORDER BY sensor, id;
@@ -146,11 +157,31 @@ public sealed class TemperatureDashboardStore
             readings.Add(new SensorReadingRecord(
                 reader.GetInt64(0),
                 reader.GetString(1),
-                reader.GetDouble(2)));
+                reader.GetDouble(2),
+                ReadNullableString(reader, 3)));
         }
 
         return readings.AsReadOnly();
     }
+
+    private static bool HasColumn(SqliteConnection connection, string tableName)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"PRAGMA table_info({tableName});";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), "sensor_name", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? ReadNullableString(SqliteDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 
     private SqliteConnection OpenReadOnly()
     {

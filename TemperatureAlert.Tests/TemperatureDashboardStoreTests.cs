@@ -88,8 +88,8 @@ public sealed class TemperatureDashboardStoreTests
                 BaseTime,
                 new TemperatureSnapshot(
                 [
-                    new TemperatureReading(52500, "/sensor/b"),
-                    new TemperatureReading(40000, "/sensor/a")
+                    new TemperatureReading(52500, "/sensor/b", "coretemp: Core 0"),
+                    new TemperatureReading(40000, "/sensor/a", "x86_pkg_temp")
                 ]));
             alertStore.Save(BaseTime.AddMinutes(30), Snapshot(60, "/sensor/c"));
         }
@@ -111,7 +111,9 @@ public sealed class TemperatureDashboardStoreTests
         details.Alert.Type.Should().Be("temperature_alert");
         details.Alert.TemperatureC.Should().Be(52.5);
         details.Alert.Sensor.Should().Be("/sensor/b");
+        details.Alert.SensorName.Should().Be("coretemp: Core 0");
         details.Readings.Select(reading => reading.Sensor).Should().Equal("/sensor/a", "/sensor/b");
+        details.Readings.Select(reading => reading.SensorName).Should().Equal("x86_pkg_temp", "coretemp: Core 0");
         details.Readings.Select(reading => reading.TemperatureC).Should().Equal(40, 52.5);
     }
 
@@ -150,6 +152,49 @@ public sealed class TemperatureDashboardStoreTests
     }
 
     [Fact]
+    public void LoadDashboardAndLoadAlert_ReadEarlierSchemaWithoutSensorNameColumns()
+    {
+        using var fixture = new TemporaryDirectory();
+        var databasePath = Path.Combine(fixture.DirectoryPath, "alerts.db");
+        using (var connection = OpenDatabase(databasePath))
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE temperature_alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    temperature_c REAL NOT NULL,
+                    sensor TEXT NOT NULL
+                );
+                CREATE TABLE temperature_readings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    alert_id INTEGER NOT NULL REFERENCES temperature_alerts (id) ON DELETE CASCADE,
+                    sensor TEXT NOT NULL,
+                    temperature_c REAL NOT NULL
+                );
+                INSERT INTO temperature_alerts (timestamp, type, temperature_c, sensor)
+                VALUES ('2026-12-19T10:00:00.000Z', 'temperature_alert', 50, '/sensor/a');
+                INSERT INTO temperature_readings (alert_id, sensor, temperature_c)
+                VALUES (1, '/sensor/a', 50);
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        var store = new TemperatureDashboardStore(databasePath);
+
+        var data = store.LoadDashboard(TimeSpan.FromMinutes(5));
+        var details = store.LoadAlert(1);
+
+        data.ErrorMessage.Should().BeNull();
+        data.Sessions.Should().ContainSingle();
+        data.Sessions[0].Alerts.Single().SensorName.Should().BeNull();
+        details.Should().NotBeNull();
+        details!.Alert.SensorName.Should().BeNull();
+        details.Readings.Should().ContainSingle().Which.SensorName.Should().BeNull();
+    }
+
+    [Fact]
     public void LoadDashboard_IgnoresRowsWithUnparseableTimestamps()
     {
         using var fixture = new TemporaryDirectory();
@@ -177,8 +222,8 @@ public sealed class TemperatureDashboardStoreTests
         data.Sessions.Should().BeEmpty();
     }
 
-    private static TemperatureSnapshot Snapshot(double celsius, string sensor) =>
-        new([new TemperatureReading((int)(celsius * 1000), sensor)]);
+    private static TemperatureSnapshot Snapshot(double celsius, string sensor, string? name = null) =>
+        new([new TemperatureReading((int)(celsius * 1000), sensor, name)]);
 
     private static SqliteConnection OpenDatabase(string databasePath)
     {

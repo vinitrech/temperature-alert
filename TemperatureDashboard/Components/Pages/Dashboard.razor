@@ -2,6 +2,7 @@
 @using TemperatureDashboard
 @inject TemperatureDashboardStore Store
 @inject DashboardOptions Options
+@inject IJSRuntime JS
 
 <PageTitle>Temperature Dashboard</PageTitle>
 
@@ -47,8 +48,8 @@ else
                 <thead>
                     <tr>
                         <th>Session</th>
-                        <th>Start (UTC)</th>
-                        <th>End (UTC)</th>
+                        <th>Start (@DashboardFormat.TimeZoneLabel(_clientUtcOffsetMinutes))</th>
+                        <th>End (@DashboardFormat.TimeZoneLabel(_clientUtcOffsetMinutes))</th>
                         <th>Duration</th>
                         <th>Alerts</th>
                         <th>Min</th>
@@ -62,8 +63,8 @@ else
                         <tr class="@(session.Number == _selectedSessionNumber ? "selected" : null)"
                             @onclick="() => SelectSession(session.Number)">
                             <td class="session-number">#@session.Number</td>
-                            <td>@DashboardFormat.Timestamp(session.Start)</td>
-                            <td>@DashboardFormat.Timestamp(session.End)</td>
+                            <td>@DashboardFormat.Timestamp(session.Start, _clientUtcOffsetMinutes)</td>
+                            <td>@DashboardFormat.Timestamp(session.End, _clientUtcOffsetMinutes)</td>
                             <td>@DashboardFormat.Duration(session.Duration)</td>
                             <td>@session.AlertCount</td>
                             <td>@DashboardFormat.Temperature(session.MinimumTemperatureC)</td>
@@ -83,14 +84,15 @@ else
                 <div>
                     <h2>Session #@selectedSession.Number timeline</h2>
                     <p class="hint">
-                        @DashboardFormat.Timestamp(selectedSession.Start) to
-                        @DashboardFormat.Timestamp(selectedSession.End) · @selectedSession.AlertCount alert(s)
+                        @DashboardFormat.Timestamp(selectedSession.Start, _clientUtcOffsetMinutes) to
+                        @DashboardFormat.Timestamp(selectedSession.End, _clientUtcOffsetMinutes) · @selectedSession.AlertCount alert(s)
                     </p>
                 </div>
             </div>
 
             <TimelineChart Session="selectedSession"
                            SelectedAlertId="_selectedAlertId"
+                           UtcOffsetMinutes="_clientUtcOffsetMinutes"
                            OnSelect="SelectAlert" />
         </section>
 
@@ -111,13 +113,19 @@ else
                     <dt>Alert</dt>
                     <dd>#@_details.Alert.Id</dd>
                     <dt>Timestamp</dt>
-                    <dd>@DashboardFormat.DetailedTimestamp(_details.Alert.Timestamp)</dd>
+                    <dd>@DashboardFormat.DetailedTimestamp(_details.Alert.Timestamp, _clientUtcOffsetMinutes)</dd>
                     <dt>Type</dt>
                     <dd>@_details.Alert.Type</dd>
                     <dt>Highest temperature</dt>
                     <dd>@DashboardFormat.Temperature(_details.Alert.TemperatureC)</dd>
                     <dt>Winning sensor</dt>
-                    <dd><code>@_details.Alert.Sensor</code></dd>
+                    <dd>
+                        @if (!string.IsNullOrWhiteSpace(_details.Alert.SensorName))
+                        {
+                            <span class="sensor-name">@_details.Alert.SensorName</span><br />
+                        }
+                        <code>@_details.Alert.Sensor</code>
+                    </dd>
                 </dl>
 
                 <h3>Related sensor readings (@_details.Readings.Count)</h3>
@@ -131,7 +139,8 @@ else
                         <table class="data-table">
                             <thead>
                                 <tr>
-                                    <th>Sensor</th>
+                                    <th>Name</th>
+                                    <th>Sensor path</th>
                                     <th>Temperature</th>
                                 </tr>
                             </thead>
@@ -139,6 +148,7 @@ else
                                 @foreach (var reading in _details.Readings)
                                 {
                                     <tr>
+                                        <td>@(string.IsNullOrWhiteSpace(reading.SensorName) ? "—" : reading.SensorName)</td>
                                         <td><code>@reading.Sensor</code></td>
                                         <td>@DashboardFormat.Temperature(reading.TemperatureC)</td>
                                     </tr>
@@ -158,6 +168,7 @@ else
     private long? _selectedAlertId;
     private AlertDetails? _details;
     private string? _detailsError;
+    private int _clientUtcOffsetMinutes;
 
     private TemperatureSession? SelectedSession =>
         _data?.Sessions.FirstOrDefault(session => session.Number == _selectedSessionNumber);
@@ -165,6 +176,28 @@ else
     protected override void OnInitialized()
     {
         Reload(preserveSelection: false);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            var offsetMinutes = await JS.InvokeAsync<int>("dashboardClient.getUtcOffsetMinutes");
+            if (DashboardFormat.IsValidUtcOffset(offsetMinutes) && offsetMinutes != _clientUtcOffsetMinutes)
+            {
+                _clientUtcOffsetMinutes = offsetMinutes;
+                StateHasChanged();
+            }
+        }
+        catch (JSException)
+        {
+            // Keep the UTC fallback when the browser offset cannot be read.
+        }
     }
 
     private void Refresh()

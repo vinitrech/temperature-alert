@@ -50,7 +50,7 @@
                 cy="@DashboardFormat.Coordinate(point.Y)"
                 r="@(isSelected ? 9 : 7)"
                 @onclick="() => OnSelect.InvokeAsync(point.Alert.Id)">
-            <title>@DashboardFormat.DetailedTimestamp(point.Alert.Timestamp) - @DashboardFormat.Temperature(point.Alert.TemperatureC)</title>
+            <title>@DashboardFormat.DetailedTimestamp(point.Alert.Timestamp, UtcOffsetMinutes) - @DashboardFormat.Temperature(point.Alert.TemperatureC)</title>
         </circle>
     }
 </svg>
@@ -65,6 +65,9 @@
 
     [Parameter]
     public long? SelectedAlertId { get; set; }
+
+    [Parameter]
+    public int UtcOffsetMinutes { get; set; }
 
     [Parameter]
     public EventCallback<long> OnSelect { get; set; }
@@ -115,7 +118,7 @@
                 new TimeTick(
                     TimelineGeometry.PlotLeft + TimelineGeometry.PlotWidth / 2,
                     "/",
-                    DashboardFormat.Timestamp(start))
+                    DashboardFormat.Timestamp(start, UtcOffsetMinutes))
             };
         }
 
@@ -129,7 +132,7 @@
             var timestamp = start.AddTicks((long)(durationTicks * fraction));
             var x = TimelineGeometry.PlotLeft + TimelineGeometry.PlotWidth * fraction;
             var anchor = index == 0 ? "start" : index == tickCount - 1 ? "end" : "middle";
-            ticks.Add(new TimeTick(x, anchor, DashboardFormat.ShortTimestamp(timestamp)));
+            ticks.Add(new TimeTick(x, anchor, DashboardFormat.ShortTimestamp(timestamp, UtcOffsetMinutes)));
         }
 
         return ticks;

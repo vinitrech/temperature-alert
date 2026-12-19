@@ -3,7 +3,7 @@ name: System Temperature Alert
 status: Done
 projects: [TemperatureAlert]
 date: 2026-12-18
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # System Temperature Alert
@@ -24,17 +24,18 @@ Provide a small .NET background service for personal use that runs directly via 
 6. **Value parsing.** Sensor files contain a signed integer in millidegrees Celsius. Parse with invariant culture after trimming whitespace. The emitted value in degrees Celsius equals `millidegrees / 1000`.
 7. **Invalid sensors.** Unreadable files, broken symlinks, non-integer or blank content, and integer overflow are ignored. They do not prevent other valid sensors from being used.
 8. **Tie-breaking.** When multiple sensors report the same highest temperature, report the sensor with the lexicographically smallest absolute path using ordinal comparison.
-9. **Alert JSON schema (updated 2026-12-18).** Compact single line, no embedded newlines, fields in this order:
+9. **Alert JSON schema (updated 2026-12-19).** Compact single line, no embedded newlines, fields in this order:
 
    ```json
-   {"timestamp":"2026-12-18T13:16:00.000Z","type":"temperature_alert","temperatureC":52.125,"sensor":"/sys/class/hwmon/hwmon0/temp1_input","sensors":[{"sensor":"/sys/class/hwmon/hwmon0/temp1_input","temperatureC":52.125},{"sensor":"/sys/class/hwmon/hwmon0/temp2_input","temperatureC":48},{"sensor":"/sys/class/thermal/thermal_zone0/temp","temperatureC":42.5}]}
+   {"timestamp":"2026-12-18T13:16:00.000Z","type":"temperature_alert","temperatureC":52.125,"sensor":"/sys/class/hwmon/hwmon0/temp1_input","name":"coretemp: Package id 0","sensors":[{"sensor":"/sys/class/hwmon/hwmon0/temp1_input","name":"coretemp: Package id 0","temperatureC":52.125},{"sensor":"/sys/class/hwmon/hwmon0/temp2_input","name":"coretemp: Core 0","temperatureC":48},{"sensor":"/sys/class/thermal/thermal_zone0/temp","name":"x86_pkg_temp","temperatureC":42.5}]}
    ```
 
    - `timestamp`: UTC ISO-8601 with exactly millisecond precision, `yyyy-MM-dd'T'HH:mm:ss.fff'Z'`, invariant culture.
    - `type`: always `"temperature_alert"`.
    - `temperatureC`: JSON number equal to the winning sensor's millidegrees divided by 1000; representation must not depend on host culture.
    - `sensor`: absolute path of the winning sensor file.
-   - `sensors`: array of every readable, valid sensor, sorted by `sensor` path using ordinal comparison. Each entry has `sensor` (absolute path) followed by `temperatureC` (millidegrees divided by 1000). The winning `sensor`/`temperatureC` pair is also present in this list.
+   - `name`: human-readable device/sensor name of the winning sensor resolved per rule 18, or JSON `null` when it cannot be determined.
+   - `sensors`: array of every readable, valid sensor, sorted by `sensor` path using ordinal comparison. Each entry has `sensor` (absolute path), `name` (device/sensor name or `null`), followed by `temperatureC` (millidegrees divided by 1000). The winning entry is also present in this list.
 10. **Stream usage.** Alert JSON goes to stdout and is flushed immediately after each line. Diagnostic and error messages go to stderr. Alerts are never duplicated in diagnostics. If writing an alert fails, log an error to stderr and continue to the next interval.
 11. **Startup timing (confirmed 2026-12-18).** The first alert is emitted immediately after successful startup validation; subsequent alerts follow the configured interval. Intervals are measured with a monotonic timer.
 12. **No overlap / no bursts.** Temperature reads and alert writes are sequential. If work takes longer than an interval, ticks never run concurrently and missed ticks are coalesced rather than emitted as a catch-up burst.
@@ -47,9 +48,13 @@ Provide a small .NET background service for personal use that runs directly via 
 15. **Runtime isolation (updated 2026-12-18).** The service runs directly on the host as the invoking user, reads sensor files only under the configured sysfs root, and writes alerts only to stdout and the configured SQLite database. No network calls, telemetry, shells, or external tools.
 16. **Runtime sensor loss (confirmed 2026-12-18).** If all sensors become unreadable after a successful startup, log an error to stderr, emit no alert for that tick, and keep retrying on each subsequent interval; resume alerts when a valid sensor returns.
 17. **SQLite persistence (confirmed 2026-12-18).** Every emitted alert is also stored in the configured SQLite database in the same tick, using the same timestamp as the JSON alert. The schema is created automatically at startup if absent:
-    - `temperature_alerts`: `id` (integer primary key autoincrement), `timestamp` (text, UTC ISO-8601 with millisecond precision), `type` (text, `temperature_alert`), `temperature_c` (real, winning sensor temperature), `sensor` (text, winning sensor path).
-    - `temperature_readings`: `id` (integer primary key autoincrement), `alert_id` (integer foreign key to `temperature_alerts.id`), `sensor` (text), `temperature_c` (real).
-    The alert row and its sensor rows are written in one transaction. If the database cannot be created, opened, or initialized at startup, exit non-zero with a clear error on stderr before emitting any alert. If a runtime database write fails, log an error to stderr and continue; stdout emission is independent and still attempted.
+    - `temperature_alerts`: `id` (integer primary key autoincrement), `timestamp` (text, UTC ISO-8601 with millisecond precision), `type` (text, `temperature_alert`), `temperature_c` (real, winning sensor temperature), `sensor` (text, winning sensor path), `sensor_name` (text, nullable winning sensor name).
+    - `temperature_readings`: `id` (integer primary key autoincrement), `alert_id` (integer foreign key to `temperature_alerts.id`), `sensor` (text), `sensor_name` (text, nullable), `temperature_c` (real).
+    The alert row and its sensor rows are written in one transaction. Existing databases created before `sensor_name` existed are upgraded in place at startup by adding the missing nullable columns; existing rows keep `NULL` names. If the database cannot be created, opened, or initialized at startup, exit non-zero with a clear error on stderr before emitting any alert. If a runtime database write fails, log an error to stderr and continue; stdout emission is independent and still attempted.
+18. **Sensor identification (confirmed 2026-12-19).** Resolve a human-readable name for each valid sensor when possible, using only files under the configured sysfs root and the same root-confinement rules as sensor readings. Trim whitespace and treat blank or unreadable metadata as absent:
+    - For hwmon `tempN_input`: read the device `name` file from the containing `hwmon*` directory and the optional matching `tempN_label` file in the same directory. Combine them as `"<device name>: <label>"` when both exist, otherwise use the device name alone or the label alone, or `null` when neither exists.
+    - For thermal zones `thermal_zone*/temp`: use the trimmed contents of the `type` file in the same zone directory, or `null` when absent or unreadable.
+    Sensor names never affect sensor ordering, tie-breaking, or highest-sensor selection.
 
 ## Behavior / acceptance scenarios
 
@@ -65,9 +70,11 @@ Provide a small .NET background service for personal use that runs directly via 
 - **S10 Graceful shutdown.** Given the service is waiting for the next tick, when SIGTERM/Ctrl+C is received, then it exits promptly with code 0 and emits no further alerts.
 - **S11 Direct CLI run.** Given a Linux host with `/sys/class/thermal` and/or `/sys/class/hwmon` and valid config, when the service runs directly via CLI, then it emits the initial alert and one per interval, and stops cleanly on SIGTERM/Ctrl+C with exit code 0.
 - **S12 CLI fail-fast.** Given `TEMPERATURE_SYSFS_ROOT=/nonexistent`, when the service runs directly via CLI, then it exits non-zero with a clear stderr error and empty stdout.
-- **S13 Per-sensor list.** Given multiple valid thermal and hwmon sensors, when an alert is emitted, then `sensors` lists every readable sensor sorted ordinally by path with Celsius values, while `temperatureC`/`sensor` still report the highest sensor.
-- **S14 Database persistence.** Given a valid config and sensors, when an alert is emitted, then one `temperature_alerts` row and one `temperature_readings` row per readable sensor exist in the SQLite database with the same timestamp and values as the JSON line.
+- **S13 Per-sensor list.** Given multiple valid thermal and hwmon sensors, when an alert is emitted, then `sensors` lists every readable sensor sorted ordinally by path with Celsius values and resolved names, while `temperatureC`/`sensor`/`name` still report the highest sensor.
+- **S14 Database persistence.** Given a valid config and sensors, when an alert is emitted, then one `temperature_alerts` row and one `temperature_readings` row per readable sensor exist in the SQLite database with the same timestamp, values, and names as the JSON line.
 - **S15 Database startup failure.** Given a database path that cannot be created or opened (for example a path whose parent is an existing file), when the service starts, then nothing is written to stdout, a clear error is written to stderr, and the exit code is non-zero.
+- **S16 Sensor names.** Given hwmon sensors with `name` and per-input `*_label` files and a thermal zone with a `type` file, when an alert is emitted, then each sensor reports its combined device/label name (or `null` when absent), falling back safely for unreadable/outside-root metadata.
+- **S17 Database migration.** Given an existing database with the earlier alert/reading schema lacking `sensor_name`, when the service starts and emits an alert, then the missing columns are added and new rows store the resolved names while old rows remain readable with `NULL` names.
 
 ## Out of scope
 
@@ -103,6 +110,7 @@ Provide a small .NET background service for personal use that runs directly via 
   dotnet run --project TemperatureAlert/TemperatureAlert.csproj
   ```
 
+- Verification (2026-12-19, sensor names update): release build succeeded with warnings treated as errors; 124 tests passed with no skips; tests cover hwmon `name`/`tempN_label` and thermal `type` resolution, safe metadata fallbacks/root confinement, JSON `name` fields, SQLite name persistence plus earlier-schema migration, and process-level name persistence.
 - Verification (2026-12-18, CLI-only update): release build succeeded with warnings treated as errors; 77 tests passed with no skips; process tests verified direct CLI execution, stream separation, SIGTERM/SIGINT shutdown, culture-independent JSON, startup failures, and SQLite persistence of alert and sensor rows.
 
 ## Links

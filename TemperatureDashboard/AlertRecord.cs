@@ -5,4 +5,5 @@ public sealed record AlertRecord(
     DateTimeOffset Timestamp,
     string Type,
     double TemperatureC,
-    string Sensor);
+    string Sensor,
+    string? SensorName = null);

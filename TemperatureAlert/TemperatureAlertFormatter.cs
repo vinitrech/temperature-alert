@@ -24,11 +24,13 @@ public static class TemperatureAlertFormatter
         writer.WriteString("type", "temperature_alert");
         writer.WriteNumber("temperatureC", snapshot.Highest.MillidegreesCelsius / 1000m);
         writer.WriteString("sensor", snapshot.Highest.SensorPath);
+        writer.WriteString("name", snapshot.Highest.SensorName);
         writer.WriteStartArray("sensors");
         foreach (var reading in snapshot.Readings)
         {
             writer.WriteStartObject();
             writer.WriteString("sensor", reading.SensorPath);
+            writer.WriteString("name", reading.SensorName);
             writer.WriteNumber("temperatureC", reading.MillidegreesCelsius / 1000m);
             writer.WriteEndObject();
         }

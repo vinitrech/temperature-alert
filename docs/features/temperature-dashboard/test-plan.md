@@ -56,6 +56,8 @@ Cases:
 5. `LoadAlert` for a non-existent id returns null.
 6. Loading alerts does not modify database rows or schema.
 7. Invalid timestamp rows are ignored.
+8. Alert and reading records include stored sensor names, and also load as `null` names from an earlier schema without `sensor_name` columns.
+9. DashboardFormat converts timestamps using the supplied browser UTC offset (including negative and half-hour offsets), formats the timezone label, and defaults to UTC.
 
 ### 4. TimelineGeometry
 
@@ -72,6 +74,7 @@ Cases:
 1. Dashboard process starts against a temp SQLite database and serves `/` with HTTP 200 containing the dashboard heading, session summary, and timeline markup.
 2. Dashboard does not create a missing database on startup or page load.
 3. Invalid `TEMPERATURE_DASHBOARD_SESSION_GAP_SECONDS` exits non-zero with stderr error and empty/insignificant stdout.
+4. Served page includes the local client script used to read the browser UTC offset (SSR initially renders UTC).
 
 ## Scenario traceability
 
@@ -87,6 +90,8 @@ Cases:
 | S8 Read-only | Store 1, Store 6 |
 | S9 Config validation | Config 4–5, Composition 3 |
 | S10 Read failure | Store 3 |
+| S11 Browser-local timestamps | Store 9, Composition 4 |
+| S12 Sensor names | Store 8 + component rendering |
 
 ## Definition of done
 

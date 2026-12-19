@@ -72,7 +72,8 @@ public sealed class SqliteAlertStore : IAlertStore, IDisposable
                 timestamp TEXT NOT NULL,
                 type TEXT NOT NULL,
                 temperature_c REAL NOT NULL,
-                sensor TEXT NOT NULL
+                sensor TEXT NOT NULL,
+                sensor_name TEXT NULL
             );
 
             CREATE INDEX IF NOT EXISTS ix_temperature_alerts_timestamp
@@ -82,6 +83,7 @@ public sealed class SqliteAlertStore : IAlertStore, IDisposable
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 alert_id INTEGER NOT NULL REFERENCES temperature_alerts (id) ON DELETE CASCADE,
                 sensor TEXT NOT NULL,
+                sensor_name TEXT NULL,
                 temperature_c REAL NOT NULL
             );
 
@@ -89,6 +91,28 @@ public sealed class SqliteAlertStore : IAlertStore, IDisposable
                 ON temperature_readings (alert_id);
             """;
         command.ExecuteNonQuery();
+        EnsureSensorNameColumn(connection, "temperature_alerts");
+        EnsureSensorNameColumn(connection, "temperature_readings");
+    }
+
+    private static void EnsureSensorNameColumn(SqliteConnection connection, string tableName)
+    {
+        using (var infoCommand = connection.CreateCommand())
+        {
+            infoCommand.CommandText = $"PRAGMA table_info({tableName});";
+            using var reader = infoCommand.ExecuteReader();
+            while (reader.Read())
+            {
+                if (string.Equals(reader.GetString(1), "sensor_name", StringComparison.Ordinal))
+                {
+                    return;
+                }
+            }
+        }
+
+        using var alterCommand = connection.CreateCommand();
+        alterCommand.CommandText = $"ALTER TABLE {tableName} ADD COLUMN sensor_name TEXT NULL;";
+        alterCommand.ExecuteNonQuery();
     }
 
     private void SaveCore(DateTimeOffset timestamp, TemperatureSnapshot snapshot)
@@ -107,14 +131,15 @@ public sealed class SqliteAlertStore : IAlertStore, IDisposable
         using var command = _connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            INSERT INTO temperature_alerts (timestamp, type, temperature_c, sensor)
-            VALUES ($timestamp, $type, $temperature_c, $sensor)
+            INSERT INTO temperature_alerts (timestamp, type, temperature_c, sensor, sensor_name)
+            VALUES ($timestamp, $type, $temperature_c, $sensor, $sensor_name)
             RETURNING id;
             """;
         command.Parameters.AddWithValue("$timestamp", TemperatureAlertFormatter.FormatTimestamp(timestamp));
         command.Parameters.AddWithValue("$type", AlertType);
         command.Parameters.AddWithValue("$temperature_c", ToCelsius(highest));
         command.Parameters.AddWithValue("$sensor", highest.SensorPath);
+        command.Parameters.AddWithValue("$sensor_name", (object?)highest.SensorName ?? DBNull.Value);
 
         var result = command.ExecuteScalar()
             ?? throw new InvalidOperationException("Inserting the temperature alert returned no row id.");
@@ -129,17 +154,19 @@ public sealed class SqliteAlertStore : IAlertStore, IDisposable
         using var command = _connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            INSERT INTO temperature_readings (alert_id, sensor, temperature_c)
-            VALUES ($alert_id, $sensor, $temperature_c);
+            INSERT INTO temperature_readings (alert_id, sensor, sensor_name, temperature_c)
+            VALUES ($alert_id, $sensor, $sensor_name, $temperature_c);
             """;
         var alertIdParameter = command.Parameters.Add("$alert_id", SqliteType.Integer);
         var sensorParameter = command.Parameters.Add("$sensor", SqliteType.Text);
+        var sensorNameParameter = command.Parameters.Add("$sensor_name", SqliteType.Text);
         var temperatureParameter = command.Parameters.Add("$temperature_c", SqliteType.Real);
         alertIdParameter.Value = alertId;
 
         foreach (var reading in readings)
         {
             sensorParameter.Value = reading.SensorPath;
+            sensorNameParameter.Value = (object?)reading.SensorName ?? DBNull.Value;
             temperatureParameter.Value = ToCelsius(reading);
             command.ExecuteNonQuery();
         }

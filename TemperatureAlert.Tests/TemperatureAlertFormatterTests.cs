@@ -10,32 +10,41 @@ public sealed class TemperatureAlertFormatterTests
     [Fact]
     public void Format_ProducesTheExactSchemaLine()
     {
-        var snapshot = Snapshot(new TemperatureReading(52125, "/sys/class/hwmon/hwmon0/temp1_input"));
+        var snapshot = Snapshot(new TemperatureReading(
+            52125,
+            "/sys/class/hwmon/hwmon0/temp1_input",
+            "coretemp: Package id 0"));
 
         var json = TemperatureAlertFormatter.Format(FixedTimestamp, snapshot);
 
         json.Should().Be(
-            "{\"timestamp\":\"2026-12-18T13:16:00.000Z\",\"type\":\"temperature_alert\",\"temperatureC\":52.125,\"sensor\":\"/sys/class/hwmon/hwmon0/temp1_input\",\"sensors\":[{\"sensor\":\"/sys/class/hwmon/hwmon0/temp1_input\",\"temperatureC\":52.125}]}");
+            "{\"timestamp\":\"2026-12-18T13:16:00.000Z\",\"type\":\"temperature_alert\",\"temperatureC\":52.125,\"sensor\":\"/sys/class/hwmon/hwmon0/temp1_input\",\"name\":\"coretemp: Package id 0\",\"sensors\":[{\"sensor\":\"/sys/class/hwmon/hwmon0/temp1_input\",\"name\":\"coretemp: Package id 0\",\"temperatureC\":52.125}]}");
     }
 
     [Fact]
     public void Format_ListsAllSensorsSortedByPathWhileKeepingHighestAsPrimary()
     {
         var snapshot = Snapshot(
-            new TemperatureReading(42500, "/sys/class/thermal/thermal_zone0/temp"),
-            new TemperatureReading(52125, "/sys/class/hwmon/hwmon0/temp1_input"),
-            new TemperatureReading(48000, "/sys/class/hwmon/hwmon0/temp2_input"));
+            new TemperatureReading(42500, "/sys/class/thermal/thermal_zone0/temp", "x86_pkg_temp"),
+            new TemperatureReading(52125, "/sys/class/hwmon/hwmon0/temp1_input", "coretemp: Package id 0"),
+            new TemperatureReading(48000, "/sys/class/hwmon/hwmon0/temp2_input", "coretemp: Core 0"));
 
         using var document = FormatAndParse(FixedTimestamp, snapshot);
         var root = document.RootElement;
 
         root.GetProperty("temperatureC").GetDouble().Should().Be(52.125);
         root.GetProperty("sensor").GetString().Should().Be("/sys/class/hwmon/hwmon0/temp1_input");
+        root.GetProperty("name").GetString().Should().Be("coretemp: Package id 0");
         root.GetProperty("sensors").EnumerateArray().Select(item => item.GetProperty("sensor").GetString())
             .Should().Equal(
                 "/sys/class/hwmon/hwmon0/temp1_input",
                 "/sys/class/hwmon/hwmon0/temp2_input",
                 "/sys/class/thermal/thermal_zone0/temp");
+        root.GetProperty("sensors").EnumerateArray().Select(item => item.GetProperty("name").GetString())
+            .Should().Equal(
+                "coretemp: Package id 0",
+                "coretemp: Core 0",
+                "x86_pkg_temp");
         root.GetProperty("sensors").EnumerateArray().Select(item => item.GetProperty("temperatureC").GetDouble())
             .Should().Equal(52.125, 48d, 42.5d);
     }
@@ -98,11 +107,13 @@ public sealed class TemperatureAlertFormatterTests
         using var document = FormatAndParse(1000, "/sys/sensor");
 
         document.RootElement.EnumerateObject().Select(property => property.Name)
-            .Should().Equal("timestamp", "type", "temperatureC", "sensor", "sensors");
+            .Should().Equal("timestamp", "type", "temperatureC", "sensor", "name", "sensors");
         document.RootElement.GetProperty("type").GetString().Should().Be("temperature_alert");
         document.RootElement.GetProperty("sensors").EnumerateArray().Single()
             .EnumerateObject().Select(property => property.Name)
-            .Should().Equal("sensor", "temperatureC");
+            .Should().Equal("sensor", "name", "temperatureC");
+        document.RootElement.GetProperty("name").ValueKind.Should().Be(JsonValueKind.Null);
+        document.RootElement.GetProperty("sensors")[0].GetProperty("name").ValueKind.Should().Be(JsonValueKind.Null);
     }
 
     [Fact]

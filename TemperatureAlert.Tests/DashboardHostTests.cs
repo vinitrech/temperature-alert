@@ -40,11 +40,16 @@ public sealed class DashboardHostTests
             html.Should().Contain("#1");
             html.Should().Contain("timeline-point");
             html.Should().Contain("Click a point on the timeline");
+            html.Should().Contain("dashboard-client.js");
 
             using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
             var css = await client.GetAsync("/app.css");
             css.StatusCode.Should().Be(HttpStatusCode.OK);
             (await css.Content.ReadAsStringAsync()).Should().Contain(".timeline-chart");
+
+            var clientScript = await client.GetAsync("/dashboard-client.js");
+            clientScript.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await clientScript.Content.ReadAsStringAsync()).Should().Contain("getUtcOffsetMinutes");
         }
         finally
         {
